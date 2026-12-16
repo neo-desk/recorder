@@ -54,7 +54,7 @@ mod imp {
     }
 
     fn icon_for(recording: bool) -> Result<Icon, String> {
-        if recording { icon(include_bytes!("../../../dist/icons/tray/recorder-recording.png")) } else { icon(include_bytes!("../../../dist/icons/tray/recorder.png")) }
+        if recording { icon(include_bytes!("../dist/icons/tray/recorder-recording.png")) } else { icon(include_bytes!("../dist/icons/tray/recorder.png")) }
     }
 
     impl Tray {

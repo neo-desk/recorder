@@ -1,0 +1,17 @@
+# NeoCap
+
+Records the full screen, one window, or an area you frame by dragging and resizing a see-through outline. While recording, a small bar shows the time with Pause and Stop, and is left out of the recording where the system allows. Options for the microphone and for saving a GIF. ⌘⇧S (Ctrl+Shift+S) takes a screenshot of the same three kinds. It keeps an icon in the menu bar or system tray, and the installed app starts at login (a setting, on by default) so the shortcut is always ready. ⌘⇧R (Ctrl+Shift+R elsewhere) brings up the window from anywhere, set to record the full screen, and stops a recording. Uses the system's `screencapture` on macOS, `wf-recorder` or `ffmpeg` on Linux and `ffmpeg` on Windows. The screenshot shortcut (⌘⇧S, or Ctrl+Shift+S) goes straight to the mouse: the screen dims, and the area you drag out is left clear so it stands out; let go to take it. Escape backs out. (On macOS and on Wayland; on X11 the selection is the system tool's own.) Pressing S while it is up opens NeoCap's window instead, for a window or the whole screen. After a screenshot the screen flashes and NeoShell shows a notification with the picture and a link to it in Files; without NeoShell, NeoCap's own window says so. The screenshot shortcut takes the screen as it stands at that moment and shows that still in the screen's place while an area is dragged out, so what moves meanwhile is neither seen nor taken; the picture is cut from the still. From a script, `neo-recorder --screenshot --out FILE` (or `--hidden`) takes the picture, prints where it went and ends; `--pid N`, `--window-id N`, `--app NAME` or `--window TEXT` chooses a window, which is taken whole even with others over it, and `--list-windows` prints the windows there are.
+
+Part of [Neo](https://github.com/neo-desk/toolkit), whose toolkit and shared parts it takes at the tag named in `Cargo.toml`.
+
+```sh
+cargo run                         # run it from here
+cargo xtask install               # build it and add it to this computer's app launcher, following stable
+cargo xtask install --from stable # or install the newest release (or --from nightly)
+cargo xtask uninstall
+cargo test
+```
+
+## Releases and updates
+
+A tag `vX.Y.Z` matching the version in `Cargo.toml` releases that version on the **stable** channel; `main` is released every night it changes on the **nightly** channel, as the pre-release tagged `nightly` (`.github/workflows/release.yml`). An installed NeoCap looks at its channel when it starts, and installs anything newer to run from the next time it opens; while it runs, a notification says when something new is out. Its settings (⌘, or Ctrl+,) choose the channel, or Settings ▸ Updates does for every Neo app.
