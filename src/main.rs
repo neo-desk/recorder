@@ -1859,30 +1859,30 @@ impl<T: 'static> Sample<T> for Quiet<T> {
 
 /// Each new value of `b`, looked at once each occurrence of `when` has
 /// committed, in a transaction of its own.
-fn changes<T: Clone + PartialEq + 'static>(b: &Behavior<T>, when: &Happens<()>) -> Happens<T> {
+fn changes<T: Clone + PartialEq + 'static>(keep: &mut Vec<Listener>, b: &Behavior<T>, when: &Happens<()>) -> Happens<T> {
     let out = Sink::new();
     let event = out.event();
     let last = RefCell::new(b.sample());
     let b = b.clone();
-    when.listen(move |()| {
+    keep.push(when.listen(move |()| {
         let now = b.sample();
         if *last.borrow() != now {
             *last.borrow_mut() = now.clone();
             out.send(now);
         }
     })
-    .forever();
+    );
     event
 }
 
 /// One occurrence `period` after each occurrence of `start`, timed by the
 /// driver as [`Happens::every`] is; a later `start` begins the wait again.
-fn after<T: Clone + 'static>(start: &Happens<T>, period: Duration) -> Happens<()> {
+fn after<T: Clone + 'static>(keep: &mut Vec<Listener>, start: &Happens<T>, period: Duration) -> Happens<()> {
     let out = Sink::new();
     let event = out.event();
     let waiting: Rc<RefCell<Option<(Happens<()>, Listener)>>> = Rc::default();
     let slot = waiting.clone();
-    start
+    keep.push(start
         .listen(move |_| {
             // A timer of its own, which the driver starts now; it goes once it has fired.
             let timer = Happens::every(period);
@@ -1895,7 +1895,7 @@ fn after<T: Clone + 'static>(start: &Happens<T>, period: Duration) -> Happens<()
             });
             *slot.borrow_mut() = Some((timer, fired));
         })
-        .forever();
+        );
     drop(waiting);
     event
 }
@@ -1909,6 +1909,8 @@ struct NeoCap {
 /// What a running NeoCap shows, for tests to look at.
 #[cfg_attr(not(test), allow(dead_code))]
 struct Running {
+    /// The network's listeners, which go when the app does.
+    _keep: Vec<Listener>,
     recorder: Mut<Recorder>,
     choices: Behavior<Choices>,
     elapsed: Behavior<Duration>,
@@ -1920,6 +1922,8 @@ impl Reactive for NeoCap {
     type Handle = Running;
 
     fn build(self, io: Inputs<Msg>) -> (Outputs<Msg>, Running) {
+        // The network's listeners, kept for as long as the app runs.
+        let mut keep: Vec<Listener> = vec![];
         // The desktop's own switch, which NeoCap shows with its other options.
         let glass = io.ui.filter_map(|m| if let Msg::Glass(on) = m { Some(DesktopMsg::Glass(on)) } else { None });
         let shared = Shared::with(&io, self.desktop, commands(), glass);
@@ -1946,12 +1950,12 @@ impl Reactive for NeoCap {
             .map(Msg::FromFile);
         {
             let (control, back) = (shared.control.clone(), back.clone());
-            read.listen(move |()| {
+            keep.push(read.listen(move |()| {
                 if let Some(e) = control.with(|c| c.take_failure()) {
                     back.send(Msg::CommandFailed(e));
                 }
             })
-            .forever();
+            );
         }
 
         // The flash fades over frames, which come only while it shows.
@@ -1984,12 +1988,12 @@ impl Reactive for NeoCap {
         let said = Sink::<(&'static str, Value)>::new();
         {
             let (r, said) = (recorder.clone(), said.clone());
-            any.listen(move |()| {
+            keep.push(any.listen(move |()| {
                 for s in r.with(|r| r.said.borrow_mut().drain(..).collect::<Vec<_>>()) {
                     said.send(s);
                 }
             })
-            .forever();
+            );
         }
         for name in ["recording-started", "recording-saved", "screenshot-saved", "failed"] {
             shared.emit(&said.event().filter(move |(n, _)| *n == name), name, |(_, fields)| fields);
@@ -2006,7 +2010,9 @@ impl Reactive for NeoCap {
         let waits = waits.into_iter().chain(stop_after.map(|limit| (recording.clone(), limit, Msg::Stop)));
         for (phase, wait, then) in waits {
             let back = back.clone();
-            after(&changes(&phase, &any).filter(|on| *on), wait).listen(move |()| back.send(then.clone())).forever();
+            let begun = changes(&mut keep, &phase, &any).filter(|on| *on);
+            let kept = after(&mut keep, &begun, wait).listen(move |()| back.send(then.clone()));
+            keep.push(kept);
         }
 
         // The recording clock: a behavior of time while recording goes on,
@@ -2030,7 +2036,7 @@ impl Reactive for NeoCap {
         out.on_key = shared.on_key(move |k| keys.with(|r| r.on_key(k)));
         // NeoCap has no menu bar to put a Settings entry in: its look only.
         neo::themed(&mut out, &shared.theme(&io));
-        (out, Running { recorder, choices, elapsed, shared })
+        (out, Running { _keep: keep, recorder, choices, elapsed, shared })
     }
 }
 
@@ -2405,7 +2411,8 @@ mod tests {
     #[test]
     fn a_wait_starts_when_it_is_asked_for_and_happens_once() {
         let start = Sink::<()>::new();
-        let count = after(&start.event(), Duration::from_millis(400)).fold(0, |n, ()| n + 1);
+        let mut keep = vec![];
+        let count = after(&mut keep, &start.event(), Duration::from_millis(400)).fold(0, |n, ()| n + 1);
         let before = frp::timers();
         start.send(());
         let new: Vec<_> = frp::timers().into_iter().filter(|t| !before.contains(t)).collect();
