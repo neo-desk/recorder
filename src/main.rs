@@ -56,6 +56,8 @@ use neo::{Color, Cx, CursorIcon, DrawCx, Event, EventCx, Key, KeyEvent, Limits, 
 use neo_desktop::fs::{human_size, user_dir};
 use neo_desktop::ui::notice;
 use neo_desktop::Desktop;
+use neo_desktop::control::{Commands, Control};
+use serde_json::json;
 
 use audio::Side;
 use capture::{Options, Saved, Session, Target, WindowInfo};
@@ -84,6 +86,21 @@ enum Mode {
 
 const MODES: [Mode; 3] = [Mode::Screen, Mode::Window, Mode::Area];
 
+impl Mode {
+    /// Its name for `--mode`, commands and events: `screen`, `window` or `area`.
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Screen => "screen",
+            Mode::Window => "window",
+            Mode::Area => "area",
+        }
+    }
+
+    fn named(name: &str) -> Option<Mode> {
+        MODES.into_iter().find(|m| m.name() == name)
+    }
+}
+
 /// What Enter and the main button do: the last thing the user reached for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Intent {
@@ -111,6 +128,8 @@ enum Phase {
 
 struct Recorder {
     desktop: Desktop,
+    /// Its commands, and the keys, rules and hooks of the settings files.
+    control: Control<Msg>,
     mode: Mode,
     intent: Intent,
     phase: Phase,
@@ -261,6 +280,40 @@ enum Msg {
     Poll,
 }
 
+/// What NeoCap can be asked to do by name: from a key in its settings
+/// file, a hook, or `neo run recorder.…`.
+fn commands() -> Commands<Msg> {
+    Commands::new("neo-recorder", "recorder")
+        .add("record", "Starts recording what the mode says: the screen, the chosen window or the framed area.", || Msg::Record)
+        .add("screenshot", "Takes a screenshot of what the mode says, saved and copied to the clipboard.", || Msg::Screenshot)
+        .add("stop", "Stops the recording and saves it.", || Msg::Stop)
+        .add("pause", "Pauses the recording.", || Msg::Pause)
+        .add("resume", "Goes on with a paused recording.", || Msg::Resume)
+        .add("toggle", "Does what the recording shortcut does: shows or hides the window, set to record the screen, or stops a recording.", || Msg::Hotkey)
+        .add("pick", "Does what the screenshot shortcut does: drag out an area to take, where the system allows, or else the window set to take an area.", || Msg::ScreenshotHotkey)
+        .with("mode", "screen|window|area", "Chooses what to record: the whole screen, one window, or an area in a frame.", |a| {
+            let name = a.text(0)?;
+            Mode::named(&name.to_ascii_lowercase()).map(Msg::Mode).ok_or_else(|| format!("recorder.mode takes screen, window or area, not {name}"))
+        })
+        .with("choose-window", "N", "Chooses the window numbered N to record, as `neo-recorder --list-windows` numbers them.", |a| Ok(Msg::Select(a.number(0)? as u64)))
+        .add("refresh", "Looks again at what windows there are.", || Msg::Refresh)
+        .with("show-clicks", "true|false", "Shows clicks in recordings, or not.", |a| Ok(Msg::ShowClicks(a.flag(0)?)))
+        .with("microphone", "true|false", "Records the microphone too, or not.", |a| Ok(Msg::Microphone(a.flag(0)?)))
+        .with("gif", "true|false", "Saves recordings as GIFs instead of movies, or not.", |a| Ok(Msg::Gif(a.flag(0)?)))
+        .with("launch-at-startup", "true|false", "Starts NeoCap at login, or not.", |a| Ok(Msg::Autostart(a.flag(0)?)))
+        .add("show", "Shows the window.", || Msg::Tray(TrayAction::Show))
+        .add("hide", "Puts the window away.", || Msg::Hide)
+        .add("open", "Opens what was just saved: a screenshot in Photos, a recording in Videos.", || Msg::Open)
+        .add("reveal", "Shows what was just saved in its folder.", || Msg::Reveal)
+        .add("done", "Goes back from what was saved, or what went wrong, to choosing what to record.", || Msg::Reset)
+        .add("ask-permission", "Asks the system for leave to record the screen.", || Msg::AskPermission)
+        .add("quit", "Finishes any recording and quits.", || Msg::Quit)
+        .event("recording-started", "mode, path", "A recording began: of the screen, a window or an area, to be saved at path.")
+        .event("recording-saved", "path, seconds, bytes", "A recording was stopped and saved.")
+        .event("screenshot-saved", "path, bytes, copied", "A screenshot was saved; copied says whether it is on the clipboard too.")
+        .event("failed", "error", "A recording or screenshot could not be made, or stopped early.")
+}
+
 /// The Recorder's own settings: `launch-at-startup` in `apps/neo-recorder.toml`.
 mod settings {
     use neo_desktop::config::File;
@@ -331,6 +384,7 @@ impl Recorder {
     fn new(register_hotkey: bool) -> Self {
         Self {
             desktop: Desktop::load(),
+            control: Control::new(commands()),
             mode: Mode::Screen,
             intent: Intent::Record,
             phase: Phase::Idle,
@@ -737,6 +791,7 @@ impl App for Recorder {
     }
 
     fn start(&mut self, proxy: Proxy<Msg>) {
+        self.control.start(proxy.clone());
         self.proxy = Some(proxy.clone());
         if self.auto_record {
             proxy.send(Msg::Record);
@@ -790,6 +845,9 @@ impl App for Recorder {
     }
 
     fn on_key(&self, k: &KeyEvent) -> Option<Msg> {
+        if let Some(m) = self.control.on_key(k, None) {
+            return Some(m);
+        }
         match k.key {
             Key::Escape if self.phase == Phase::Picking && self.overlay => Some(Msg::PickCancel),
             Key::Enter if self.phase == Phase::Idle => Some(if self.intent == Intent::Screenshot { Msg::Screenshot } else { Msg::Record }),
@@ -801,7 +859,14 @@ impl App for Recorder {
     }
 
     fn update(&mut self, m: Msg) {
+        // A command that a key or hook named and could not run is shown as
+        // a failure, but is not one of the recorder's own to tell hooks of.
+        let polled = matches!(m, Msg::Poll);
+        let failed = matches!(self.phase, Phase::Failed(_));
         self.apply(m);
+        if let (Phase::Failed(e), false, false) = (&self.phase, failed, polled) {
+            self.control.emit("failed", json!({ "error": e }));
+        }
         // Keep the tray's icon and menu in step with what just happened.
         let state = TrayState { recording: self.busy(), autostart: self.autostart };
         if state != self.tray_state {
@@ -937,8 +1002,10 @@ impl Recorder {
                     output: audio::resolve(self.output.as_deref(), &self.outputs).map(str::to_string),
                     scale: self.scale,
                 };
-                match Session::start(target, options, self.dir.join(name)) {
+                let path = self.dir.join(name);
+                match Session::start(target.clone(), options, path.clone()) {
                     Ok(session) => {
+                        self.control.emit("recording-started", json!({ "mode": self.mode.name(), "path": path.display().to_string() }));
                         self.session = Some(session);
                         self.phase = Phase::Recording;
                     }
@@ -968,6 +1035,14 @@ impl Recorder {
                     Ok(saved) if saved.length.is_zero() && self.copy_shots => Some(self.copy_picture(&saved.path)),
                     _ => None,
                 };
+                if let Ok(saved) = &result {
+                    let path = saved.path.display().to_string();
+                    if saved.length.is_zero() {
+                        self.control.emit("screenshot-saved", json!({ "path": path, "bytes": saved.bytes, "copied": matches!(self.copied, Some(Ok(()))) }));
+                    } else {
+                        self.control.emit("recording-saved", json!({ "path": path, "seconds": saved.length.as_secs_f64(), "bytes": saved.bytes }));
+                    }
+                }
                 self.phase = match result {
                     // A screenshot flashes, then says where it went.
                     Ok(saved) if saved.length.is_zero() => {
@@ -1184,6 +1259,14 @@ impl Recorder {
             }
             Msg::Poll => {
                 self.desktop.poll();
+                self.control.poll();
+                // A key or hook that named a command that could not run says
+                // why, where nothing else is being said.
+                if let Some(e) = self.control.take_failure()
+                    && matches!(self.phase, Phase::Idle | Phase::Done(_) | Phase::Failed(_))
+                {
+                    self.phase = Phase::Failed(e);
+                }
             }
         }
     }
@@ -1822,6 +1905,25 @@ mod tests {
         assert!(r.device_menu().is_some());
         r.update(Msg::CloseDevices);
         assert!(r.device_menu.is_none() && r.device_menu().is_none());
+    }
+
+    #[test]
+    fn every_command_that_takes_nothing_can_be_run() {
+        let all = commands();
+        for info in all.commands().filter(|i| i.args.is_empty()) {
+            assert!(all.resolve(&neo_desktop::control::Invocation::new(&info.name)).is_ok(), "{}", info.name);
+        }
+    }
+
+    #[test]
+    fn a_command_sets_the_mode_by_name() {
+        let run = |mode: serde_json::Value| commands().resolve(&neo_desktop::control::Invocation { name: "recorder.mode".into(), args: vec![mode] });
+        assert!(matches!(run(json!("window")), Ok(Msg::Mode(Mode::Window))));
+        assert!(matches!(run(json!("Area")), Ok(Msg::Mode(Mode::Area))));
+        assert!(run(json!("everything")).is_err(), "only the three modes");
+        let mut r = recorder();
+        r.update(run(json!("window")).unwrap());
+        assert_eq!(r.mode, Mode::Window);
     }
 
     #[test]
