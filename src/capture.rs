@@ -513,11 +513,6 @@ impl Session {
         self.child.is_none()
     }
 
-    /// How long has been recorded, not counting pauses.
-    pub fn elapsed(&self) -> Duration {
-        self.recorded + self.since.map_or(Duration::ZERO, |s| s.elapsed())
-    }
-
     /// Stops recording until [`resume`](Self::resume). Returns at once; the
     /// part's file finishes closing in the background.
     pub fn pause(&mut self) {
