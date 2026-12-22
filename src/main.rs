@@ -12,7 +12,7 @@
 //! it); `--list-windows` prints the windows there are, a line to each:
 //! number, process, app and title, with tabs between. `--record` starts
 //! straight away, `--screenshot` takes a screenshot instead, `--for SECONDS` stops by itself, `--mic` records the
-//! microphone, `--gif` saves a GIF instead of a movie, and `--include-bar`
+//! microphone, `--sound` records the computer's sound (Linux), `--gif` saves a GIF instead of a movie, and `--include-bar`
 //! lets the recording bar appear in the recording. `--hidden` starts in the
 //! tray without showing the window, which is how it starts at login.
 //!
@@ -41,6 +41,7 @@
 // Release builds on Windows open no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod audio;
 mod capture;
 mod media;
 mod tray;
@@ -56,6 +57,7 @@ use neo_desktop::fs::{human_size, user_dir};
 use neo_desktop::ui::notice;
 use neo_desktop::Desktop;
 
+use audio::Side;
 use capture::{Options, Saved, Session, Target, WindowInfo};
 use tray::{Tray, TrayAction, TrayState};
 
@@ -118,6 +120,18 @@ struct Recorder {
     selected: Option<u64>,
     show_clicks: bool,
     microphone: bool,
+    /// The microphone to record, by its name in the sound system; `None`
+    /// is the system's default. Saved in `apps/neo-recorder.toml`.
+    input: Option<String>,
+    /// Record the sound an output is playing (`--sound`).
+    output_sound: bool,
+    /// That output, as `input` is for the microphone.
+    output: Option<String>,
+    /// The inputs and outputs there are, as last listed.
+    inputs: Vec<audio::Device>,
+    outputs: Vec<audio::Device>,
+    /// The device menu that is open, and the field it hangs from.
+    device_menu: Option<(Side, Rect)>,
     /// Save a GIF instead of a movie.
     gif: bool,
     /// The window's content area on the screen, for Area mode.
@@ -198,6 +212,14 @@ enum Msg {
     Refresh,
     ShowClicks(bool),
     Microphone(bool),
+    /// Record the sound an output plays, or stop.
+    OutputSound(bool),
+    /// Open the menu of devices on one side, under the field at this rectangle.
+    Devices(Side, Rect),
+    /// Use this device on that side; `None` is the system's default.
+    Device(Side, Option<String>),
+    /// Close the device menu with nothing chosen.
+    CloseDevices,
     Gif(bool),
     Record,
     Screenshot,
@@ -266,6 +288,29 @@ mod settings {
         let _ = file.save();
     }
 
+    /// Where each side's device is kept: its name in the sound system.
+    fn device_key(side: super::Side) -> &'static [&'static str] {
+        match side {
+            super::Side::Input => &["audio-input"],
+            super::Side::Output => &["audio-output"],
+        }
+    }
+
+    /// The device chosen for one side, if one has been; else the default.
+    pub fn device(side: super::Side) -> Option<String> {
+        File::app("neo-recorder").text(device_key(side)).filter(|n| !n.is_empty()).map(str::to_string)
+    }
+
+    /// Keeps the device chosen for one side; `None` goes back to the default.
+    pub fn save_device(side: super::Side, name: Option<&str>) {
+        let mut file = File::app("neo-recorder");
+        match name {
+            Some(n) => file.set(device_key(side), n),
+            None => file.remove(device_key(side)),
+        }
+        let _ = file.save();
+    }
+
     /// Whether this is an installed copy and not one run from Cargo's build
     /// folder, which should not add itself to startup uninvited.
     pub fn installed() -> bool {
@@ -294,6 +339,12 @@ impl Recorder {
             selected: None,
             show_clicks: false,
             microphone: false,
+            input: None,
+            output_sound: false,
+            output: None,
+            inputs: audio::devices(Side::Input),
+            outputs: audio::devices(Side::Output),
+            device_menu: None,
             gif: false,
             frame: Rect::ZERO,
             screen: Rect::ZERO,
@@ -813,9 +864,25 @@ impl Recorder {
             Msg::Refresh => {
                 self.windows = capture::windows();
                 self.permitted = capture::permitted();
+                self.list_devices();
             }
             Msg::ShowClicks(on) => self.show_clicks = on,
             Msg::Microphone(on) => self.microphone = on,
+            Msg::OutputSound(on) => self.output_sound = on,
+            Msg::Devices(side, field) => {
+                // Devices come and go, so the menu shows the ones there are now.
+                self.list_devices();
+                self.device_menu = Some((side, field));
+            }
+            Msg::Device(side, name) => {
+                self.device_menu = None;
+                settings::save_device(side, name.as_deref());
+                match side {
+                    Side::Input => self.input = name,
+                    Side::Output => self.output = name,
+                }
+            }
+            Msg::CloseDevices => self.device_menu = None,
             Msg::Gif(on) => self.gif = on,
             Msg::Record => match self.target() {
                 Ok(target) => {
@@ -857,11 +924,20 @@ impl Recorder {
                 }
             }
             Msg::Begin => {
-                let Phase::Starting(target) = &self.phase else { return };
+                let Phase::Starting(target) = self.phase.clone() else { return };
                 let name = format!("Neo Recording {}.{}", chrono::Local::now().format("%Y-%m-%d at %H.%M.%S"), capture::EXTENSION);
                 // A GIF has no sound, so there is no point recording any.
-                let options = Options { show_clicks: self.show_clicks, microphone: self.microphone && !self.gif, scale: self.scale };
-                match Session::start(target.clone(), options, self.dir.join(name)) {
+                self.list_devices();
+                let options = Options {
+                    show_clicks: self.show_clicks,
+                    microphone: self.microphone && !self.gif,
+                    // A device that has been unplugged gives way to the default.
+                    input: audio::resolve(self.input.as_deref(), &self.inputs).map(str::to_string),
+                    output_sound: self.output_sound && !self.gif && audio::OUTPUT,
+                    output: audio::resolve(self.output.as_deref(), &self.outputs).map(str::to_string),
+                    scale: self.scale,
+                };
+                match Session::start(target, options, self.dir.join(name)) {
                     Ok(session) => {
                         self.session = Some(session);
                         self.phase = Phase::Recording;
@@ -1160,7 +1236,11 @@ impl Recorder {
             }
             Phase::Failed(e) => status(icons::TRIANGLE_ALERT, Tone::Warn, "That didn't work".into(), e.clone(), row().push(button("Back").on_press(Msg::Reset))),
         };
-        column().width(Length::Fill).height(Length::Fill).padding([0.0, 16.0, 16.0, 16.0]).push(body).into()
+        let page = column().width(Length::Fill).height(Length::Fill).padding([0.0, 16.0, 16.0, 16.0]).push(body);
+        match (&self.phase, self.device_menu()) {
+            (Phase::Idle, Some(menu)) => stack().width(Length::Fill).height(Length::Fill).push(page).push(menu).into(),
+            _ => page.into(),
+        }
     }
 }
 
@@ -1217,10 +1297,32 @@ impl Recorder {
             }
             row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(toggle(on, f)).into()
         };
+        // A sound option with the device it records beside its switch.
+        let sound = |title: &str, note: String, on: bool, f: fn(bool) -> Msg, side: Side| -> Element<Msg> {
+            let mut label = column().spacing(1.0).width(Length::Fill).push(text(title));
+            if !note.is_empty() {
+                label = label.push(text(note).role(TextRole::Caption).tone(Tone::Muted));
+            }
+            row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(self.device_field(side)).push(toggle(on, f)).into()
+        };
         let mut options = column().spacing(10.0).width(Length::Fill);
-        if capture::MICROPHONE {
+        if capture::MICROPHONE && audio::CHOOSE {
+            let note = if self.gif { "GIFs have no sound." } else { "Sound from the input chosen." };
+            options = options.push(sound("Record microphone", note.into(), self.microphone && !self.gif, Msg::Microphone, Side::Input));
+        } else if capture::MICROPHONE {
             let note = if self.gif { "GIFs have no sound." } else { "Sound from the default input." };
             options = options.push(option("Record microphone", note.into(), self.microphone && !self.gif, Msg::Microphone));
+        }
+        if audio::OUTPUT {
+            let note = if self.gif {
+                "GIFs have no sound."
+            } else if self.microphone && self.output_sound && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                // wf-recorder records one source at a time.
+                "With the microphone on, only the microphone is recorded here."
+            } else {
+                "What plays on the output chosen."
+            };
+            options = options.push(sound("Record computer sound", note.into(), self.output_sound && !self.gif, Msg::OutputSound, Side::Output));
         }
         options = options.push(option("Launch at startup", format!("Starts in the tray, so {SHORTCUT} is always ready."), self.autostart, Msg::Autostart));
         options = options.push(option("Save as GIF", format!("{} frames a second, up to {} pixels wide.", media::GIF_FPS, media::GIF_MAX_WIDTH), self.gif, Msg::Gif));
@@ -1243,6 +1345,63 @@ impl Recorder {
                 .push(self.primary_button(ready)),
         )
         .into()
+    }
+
+    /// What a device field says: the device chosen, the default, or a
+    /// device chosen before that is not there now.
+    fn device_label(&self, side: Side) -> String {
+        let (chosen, devices) = match side {
+            Side::Input => (&self.input, &self.inputs),
+            Side::Output => (&self.output, &self.outputs),
+        };
+        match chosen {
+            None => "System default".into(),
+            Some(name) => devices.iter().find(|d| &d.name == name).map_or_else(|| format!("{name} (not connected)"), |d| d.description.clone()),
+        }
+    }
+
+    /// A field showing a side's device, which opens the menu of devices.
+    fn device_field(&self, side: Side) -> Element<Msg> {
+        let face = row().spacing(6.0).align(Align::Center).width(Length::Fill).push(text(self.device_label(side)).no_wrap().width(Length::Fill)).push(icon(icons::CHEVRON_DOWN).size(15.0).tone(Tone::Muted));
+        let open = self.device_menu.is_some_and(|(s, _)| s == side);
+        let field = container(face).surface(if open { Surface::Pressed } else { Surface::Raised }).radius(8.0).padding([7.0, 10.0]).width(Length::Fixed(180.0));
+        mouse_area(field).on_press_in(move |r| Msg::Devices(side, r)).into()
+    }
+
+    /// The open device menu: the default first, then each device, with a
+    /// tick beside the one in use.
+    fn device_menu(&self) -> Option<Element<Msg>> {
+        let (side, field) = self.device_menu?;
+        let (chosen, devices) = match side {
+            Side::Input => (&self.input, &self.inputs),
+            Side::Output => (&self.output, &self.outputs),
+        };
+        let item = |label: String, name: Option<String>| {
+            let ticked = *chosen == name;
+            let item = MenuItem::new(label, Msg::Device(side, name));
+            if ticked { item.icon(icons::CHECK) } else { item }
+        };
+        let mut items = vec![item("System default".into(), None)];
+        if !devices.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        for d in devices {
+            items.push(item(d.description.clone(), Some(d.name.clone())));
+        }
+        if let Some(name) = chosen.as_ref().filter(|n| !devices.iter().any(|d| &d.name == *n)) {
+            items.push(MenuItem::disabled(format!("{name} (not connected)")).icon(icons::CHECK));
+        }
+        if devices.is_empty() {
+            let why = if audio::CHOOSE { "No devices found (this needs pactl)" } else { "Not available here" };
+            items.push(MenuItem::disabled(why));
+        }
+        Some(popup_menu(Point::new(field.x, field.bottom() + 4.0), items, Msg::CloseDevices).into())
+    }
+
+    /// Lists the devices there are now.
+    fn list_devices(&mut self) {
+        self.inputs = audio::devices(Side::Input);
+        self.outputs = audio::devices(Side::Output);
     }
 
     fn window_list(&self) -> Element<Msg> {
@@ -1599,6 +1758,9 @@ fn main() {
     }
     app.gif = args.iter().any(|a| a == "--gif");
     app.microphone = args.iter().any(|a| a == "--mic");
+    app.output_sound = args.iter().any(|a| a == "--sound");
+    app.input = settings::device(Side::Input);
+    app.output = settings::device(Side::Output);
     app.stop_after = value("--for").and_then(|s| s.parse::<f32>().ok()).filter(|s| *s > 0.0).map(Duration::from_secs_f32);
     if let Err(e) = neo::run(app) {
         eprintln!("neo-recorder: {e}");
@@ -1643,6 +1805,23 @@ mod tests {
 
     fn geometry(frame: Rect) -> WindowGeometry {
         WindowGeometry { frame, screen: Rect::new(0.0, 0.0, 1512.0, 982.0), scale: 2.0 }
+    }
+
+    #[test]
+    fn the_device_menu_opens_under_its_field_and_closes() {
+        let mut r = recorder();
+        r.inputs = vec![audio::Device { name: "yeti".into(), description: "Yeti Microphone".into() }];
+        assert_eq!(r.device_label(Side::Input), "System default");
+        r.input = Some("yeti".into());
+        assert_eq!(r.device_label(Side::Input), "Yeti Microphone");
+        r.input = Some("gone".into());
+        assert_eq!(r.device_label(Side::Input), "gone (not connected)", "an unplugged choice is still shown");
+        let field = Rect::new(200.0, 340.0, 180.0, 36.0);
+        r.update(Msg::Devices(Side::Output, field));
+        assert_eq!(r.device_menu, Some((Side::Output, field)));
+        assert!(r.device_menu().is_some());
+        r.update(Msg::CloseDevices);
+        assert!(r.device_menu.is_none() && r.device_menu().is_none());
     }
 
     #[test]

@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 use neo::Rect;
 
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_imports))]
+use crate::audio::{self, Side};
+
 /// A window that can be recorded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
@@ -35,12 +38,20 @@ pub enum Target {
     Area(Rect),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     /// Draw a ring around mouse clicks, where the recorder supports it.
     pub show_clicks: bool,
-    /// Record sound from the default microphone.
+    /// Record sound from a microphone.
     pub microphone: bool,
+    /// The microphone, by its name in the sound system; `None` is the
+    /// system's default. Only where [`audio::CHOOSE`] says.
+    pub input: Option<String>,
+    /// Record the sound an output is playing, such as the computer's own
+    /// sound through its speakers. Only where [`audio::OUTPUT`] says.
+    pub output_sound: bool,
+    /// That output, by its name in the sound system; `None` is the default.
+    pub output: Option<String>,
     /// Physical pixels per logical pixel, for recorders that work in physical pixels.
     pub scale: f32,
 }
@@ -87,7 +98,7 @@ fn physical(r: Rect, scale: f32) -> (i32, i32, i32, i32) {
 }
 
 #[cfg(target_os = "macos")]
-fn command(target: &Target, options: Options, path: &Path) -> Result<Child, String> {
+fn command(target: &Target, options: &Options, path: &Path) -> Result<Child, String> {
     let mut cmd = Command::new("screencapture");
     // -v records video, -x keeps it silent.
     cmd.args(["-v", "-x"]);
@@ -114,7 +125,7 @@ fn command(target: &Target, options: Options, path: &Path) -> Result<Child, Stri
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn command(target: &Target, options: Options, path: &Path) -> Result<Child, String> {
+fn command(target: &Target, options: &Options, path: &Path) -> Result<Child, String> {
     let rect = match target {
         Target::Screen => None,
         Target::Window(w) => Some(physical(w.frame, options.scale)),
@@ -125,8 +136,15 @@ fn command(target: &Target, options: Options, path: &Path) -> Result<Child, Stri
         if let Some((x, y, w, h)) = rect {
             cmd.arg("-g").arg(format!("{x},{y} {w}x{h}"));
         }
+        // wf-recorder takes one sound source: the microphone if it is on,
+        // else the output. A bare -a is its own default input.
         if options.microphone {
-            cmd.arg("-a");
+            match &options.input {
+                Some(name) => cmd.arg(format!("--audio={name}")),
+                None => cmd.arg("-a"),
+            };
+        } else if options.output_sound {
+            cmd.arg(format!("--audio={}", audio::source(Side::Output, options.output.as_deref())));
         }
         cmd.arg("-f").arg(path);
         return spawn(cmd, "wf-recorder", "Install it with your package manager. It works on wlroots compositors such as Sway and labwc; GNOME and KDE Wayland sessions are not supported yet.");
@@ -142,15 +160,36 @@ fn command(target: &Target, options: Options, path: &Path) -> Result<Child, Stri
         None => display,
     };
     cmd.arg("-i").arg(input);
-    if options.microphone {
-        cmd.args(["-f", "pulse", "-i", "default", "-c:a", "aac"]);
+    let sources = sources(options);
+    for source in &sources {
+        cmd.args(["-f", "pulse", "-i"]).arg(source);
+    }
+    if sources.len() > 1 {
+        // The microphone and the output's sound, mixed into one track.
+        cmd.args(["-filter_complex", "[1:a][2:a]amix=inputs=2:duration=longest[a]", "-map", "0:v", "-map", "[a]"]);
+    }
+    if !sources.is_empty() {
+        cmd.args(["-c:a", "aac"]);
     }
     cmd.args(["-pix_fmt", "yuv420p"]).arg(path);
     spawn(cmd, "ffmpeg", "Install it with your package manager.")
 }
 
+/// The PulseAudio sources to record, microphone first: as many as are on.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn sources(options: &Options) -> Vec<String> {
+    let mut sources = Vec::new();
+    if options.microphone {
+        sources.push(audio::source(Side::Input, options.input.as_deref()));
+    }
+    if options.output_sound {
+        sources.push(audio::source(Side::Output, options.output.as_deref()));
+    }
+    sources
+}
+
 #[cfg(windows)]
-fn command(target: &Target, options: Options, path: &Path) -> Result<Child, String> {
+fn command(target: &Target, options: &Options, path: &Path) -> Result<Child, String> {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-y", "-loglevel", "error", "-f", "gdigrab", "-framerate", "30"]);
     let rect = match target {
@@ -458,7 +497,7 @@ impl Session {
             wait(child);
         }
         let path = self.part_path(&format!("part {}", self.parts.len() + 1));
-        let mut child = command(&self.target, self.options, &path)?;
+        let mut child = command(&self.target, &self.options, &path)?;
         // A recorder that cannot start, for lack of permission say, exits at once.
         std::thread::sleep(Duration::from_millis(250));
         if let Ok(Some(status)) = child.try_wait() {
@@ -683,6 +722,19 @@ fn imp_windows() -> Vec<WindowInfo> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_chosen_devices_are_recorded_microphone_first() {
+        let none = Options::default();
+        assert!(sources(&none).is_empty());
+        let mic = Options { microphone: true, input: Some("yeti".into()), ..Default::default() };
+        assert_eq!(sources(&mic), ["yeti"]);
+        let both = Options { microphone: true, output_sound: true, output: Some("speakers".into()), ..Default::default() };
+        assert_eq!(sources(&both), ["default", "speakers.monitor"]);
+        let output = Options { output_sound: true, ..Default::default() };
+        assert_eq!(sources(&output), ["@DEFAULT_MONITOR@"]);
+    }
+
     /// Puts the real crosshair up for a second and takes it down again,
     /// which no picture should come of. It shows on screen, so it runs only
     /// when asked for: `cargo test -p neo-recorder -- --ignored crosshair`.
@@ -729,7 +781,7 @@ mod tests {
         let sleep = |ms| std::thread::sleep(Duration::from_millis(ms));
 
         // Two parts of about 1.5 s each, with a pause between that must not count.
-        let mut s = Session::start(target.clone(), options, dir.join("paused.mov")).unwrap();
+        let mut s = Session::start(target.clone(), options.clone(), dir.join("paused.mov")).unwrap();
         sleep(1500);
         s.pause();
         assert!(s.paused());
