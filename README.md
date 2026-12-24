@@ -2,6 +2,24 @@
 
 Records the full screen, one window, or an area you frame by dragging and resizing a see-through outline. While recording, a small bar shows the time with Pause and Stop, and is left out of the recording where the system allows. Options for the microphone, for the computer's own sound and for saving a GIF. On Linux a dropdown beside each sound option chooses the device: which microphone, and which output (speakers, headphones) to record what is playing on. The devices are listed with `pactl`, which PulseAudio and PipeWire both answer; the choice is kept in `apps/neo-recorder.toml` as `audio-input` and `audio-output`, and a device that has been unplugged gives way to the system default. With both on, `ffmpeg` mixes them into one track; `wf-recorder` takes one, the microphone. `--sound` records the computer's sound from a script, as `--mic` does the microphone. ⌘⇧S (Ctrl+Shift+S) takes a screenshot of the same three kinds. It keeps an icon in the menu bar or system tray, and the installed app starts at login (a setting, on by default) so the shortcut is always ready. ⌘⇧R (Ctrl+Shift+R elsewhere) brings up the window from anywhere, set to record the full screen, and stops a recording. Uses the system's `screencapture` on macOS, `wf-recorder` or `ffmpeg` on Linux and `ffmpeg` on Windows. The screenshot shortcut (⌘⇧S, or Ctrl+Shift+S) goes straight to the mouse: the screen dims, and the area you drag out is left clear so it stands out; let go to take it. Escape backs out. (On macOS and on Wayland; on X11 the selection is the system tool's own.) Pressing S while it is up opens NeoCap's window instead, for a window or the whole screen. After a screenshot the screen flashes and NeoShell shows a notification with the picture and a link to it in Files; without NeoShell, NeoCap's own window says so. The screenshot shortcut takes the screen as it stands at that moment and shows that still in the screen's place while an area is dragged out, so what moves meanwhile is neither seen nor taken; the picture is cut from the still. From a script, `neo-recorder --screenshot --out FILE` (or `--hidden`) takes the picture, prints where it went and ends; `--pid N`, `--window-id N`, `--app NAME` or `--window TEXT` chooses a window, which is taken whole even with others over it, and `--list-windows` prints the windows there are.
 
+## The pane
+
+On Windows NeoCap slides in from the left edge of the display the pointer is on, over whatever is there, and slides out again on Escape, on a click beside it or on the same shortcut. It has the recording choices, settings, and the recent recordings, which play in place. It is left out of recordings. On macOS and Linux NeoCap keeps its window. `look` in `apps/neo-recorder.toml` chooses either on any of the three:
+
+```toml
+look = "pane"                      # or "window"
+
+background-recording-minutes = 5   # instant replay: 0, the default, is off
+record-computer-sound = true
+
+[shortcuts]
+open = "Ctrl+Shift+R"              # shows and hides NeoCap, and stops a recording
+screenshot = "Ctrl+Shift+S"
+save-replay = "Alt+F10"            # keeps the last few minutes; "none" turns a shortcut off
+```
+
+With the pane come instant replay (the last few minutes of the screen are kept as it goes, to be saved after the fact), choosing the shortcuts, and a number shown on each display while one is picked. On Windows recordings use the graphics card's encoder where there is one, and can have the computer's sound; which device it is taken from cannot be chosen there yet.
+
 Part of [Neo](https://github.com/neo-desk/toolkit), whose toolkit and shared parts it takes at the revision named in `Cargo.toml`.
 
 ```sh
