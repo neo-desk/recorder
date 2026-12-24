@@ -1,0 +1,40 @@
+name: Windows trial
+on:
+  push:
+    branches: [claude/slide-in-pane-wintest]
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: wintest-tests }
+      - shell: bash
+        run: cargo test --locked -- --test-threads=4 2>&1 | tail -100; exit ${PIPESTATUS[0]}
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: wintest-live }
+      - shell: bash
+        run: cargo build --locked
+      - shell: bash
+        run: ffmpeg -version | head -1 || choco install -y --no-progress ffmpeg | tail -3
+      - shell: pwsh
+        run: ./.github/wintest/drive.ps1 2>&1 | Tee-Object -FilePath $env:RUNNER_TEMP/drive.txt
+      - if: always()
+        shell: bash
+        run: |
+          mkdir -p shots; cp "$RUNNER_TEMP/drive.txt" shots/ || true
+          rm -rf /tmp/pub; mkdir /tmp/pub; cp -r shots /tmp/pub/; cd /tmp/pub
+          git init -q -b shots; git config user.name wintest; git config user.email wintest@users.noreply.github.com
+          git add -A; git commit -qm "Pictures of the Windows trial"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" shots:claude/slide-in-pane-shots
