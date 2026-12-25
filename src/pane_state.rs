@@ -16,6 +16,15 @@ use crate::{FRAME, Mode, Msg, POPUP, Phase, Recorder, SHOW, clock, hotkeys, iden
 /// How long losing the keyboard is put down to the displays being numbered.
 const NUMBERING: Time = 3.0;
 
+/// A movie called `name` in `dir`, or `name (2)` and so on if there is one.
+pub(crate) fn untaken(dir: &std::path::Path, name: &str) -> PathBuf {
+    let first = dir.join(format!("{name}.mp4"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{name} ({n}).mp4"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
 impl Recorder {
     /// Whether NeoCap is the frame around an area to be recorded.
     pub(crate) fn framing(&self) -> bool {
@@ -59,8 +68,7 @@ impl Recorder {
 
     /// The display the pane covers, in logical pixels.
     fn covered(&self) -> Option<Rect> {
-        let by = self.scale.max(1.0);
-        self.place.map(|p| Rect::new(p.x / by, p.y / by, p.w / by, p.h / by)).or((self.screen != Rect::ZERO).then_some(self.screen))
+        self.place.map(|p| pane::logical(p, self.scale)).or((self.screen != Rect::ZERO).then_some(self.screen))
     }
 
     /// A point on the display NeoCap is on, in physical pixels.
@@ -101,8 +109,14 @@ impl Recorder {
         } else if self.framed_at.take().is_some() && self.frame != Rect::ZERO {
             self.home = Some(Point::new(self.frame.x, self.frame.y));
         }
+        self.worked |= !matches!(self.phase, Phase::Idle | Phase::Done(_) | Phase::Failed(_));
         let up = self.pane_up();
-        if up == std::mem::replace(&mut self.up, up) {
+        let was = std::mem::replace(&mut self.up, up);
+        if self.stranded(was) {
+            self.apply(Msg::Quit);
+            return;
+        }
+        if up == was {
             return;
         }
         self.slide = if up && self.slides() { Slide::AWAY.turned(1.0, frp::now(), pane::HOLD) } else { Slide::OUT };
@@ -112,6 +126,9 @@ impl Recorder {
                 self.place = pane::display_under_pointer();
             }
             self.refresh_library();
+            if self.proxy.is_some() {
+                capture::warm();
+            }
         } else {
             // Nothing goes on playing out of sight.
             self.watching = None;
@@ -122,6 +139,14 @@ impl Recorder {
                 self.register_keys();
             }
         }
+    }
+
+    /// Whether NeoCap is out of sight with nothing left to do and no way
+    /// back: a copy started for one thing, beside the one that has the tray
+    /// and the shortcuts, when that thing is done or it is put away.
+    fn stranded(&self, was_up: bool) -> bool {
+        let resting = matches!(self.phase, Phase::Idle | Phase::Done(_) | Phase::Failed(_));
+        self.proxy.is_some() && !self.register_hotkey && !self.shown && resting && (was_up || self.worked) && !self.quit
     }
 
     /// Listens for another copy, opened while this one runs, asking it to
@@ -247,6 +272,9 @@ impl Recorder {
     /// in the tray keeps one, not a copy started to take one picture.
     fn keep_replay(&mut self) {
         self.replay = None;
+        // One still being begun is not wanted any more, and is ended when it arrives.
+        self.replay_asked += 1;
+        self.replay_starting = None;
         self.replay_note = None;
         self.replaying = self.choices.replay;
         let asked = self.replaying;
@@ -261,21 +289,77 @@ impl Recorder {
             _ => vec![],
         };
         let options = Options { microphone: asked.microphone, input: self.choices.input.clone(), output_sound: asked.output_sound, output: self.choices.output.clone(), scale: self.scale, ..Default::default() };
-        match capture::Replay::start(asked.minutes, &which, self.here(), &options) {
-            Ok(replay) => self.replay = Some(replay),
-            Err(e) => self.replay_note = Some(e),
+        let here = self.here();
+        let start = move || capture::Replay::start(asked.minutes, &which, here, &options);
+        // Behind the window: finding the encoder and seeing the recorder
+        // through its first moments takes a second or two.
+        let begun = capture::Begun(Default::default());
+        let (said, number, proxy) = (begun.clone(), self.replay_asked, self.proxy.clone());
+        let thread = std::thread::spawn(move || {
+            *said.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(start());
+            if let Some(proxy) = proxy {
+                proxy.send(Msg::ReplayBegun(number, said));
+            }
+        });
+        self.replay_starting = Some((begun, thread));
+    }
+
+    /// Takes in the background recording that was begun, or why it was not.
+    fn replay_begun(&mut self, number: u64, begun: capture::Begun) {
+        let Some(result) = begun.0.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        if number != self.replay_asked {
+            return;
         }
+        self.replay_starting = None;
+        match result {
+            Ok(replay) => {
+                self.replay = Some(replay);
+                self.replay_failures = 0;
+            }
+            Err(e) => {
+                self.replay_note = Some(e);
+                self.replay_failures += 1;
+                self.replay_failed = frp::now();
+            }
+        }
+    }
+
+    /// Ends the background recording and what is being saved of it, and
+    /// waits for both: nothing goes on, or tidies up, once NeoCap has gone.
+    pub(crate) fn end_replay(&mut self) {
+        for save in self.saves.drain(..) {
+            let _ = save.join();
+        }
+        self.replay_asked += 1;
+        if let Some((begun, thread)) = self.replay_starting.take() {
+            let _ = thread.join();
+            if let Some(Ok(replay)) = begun.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                replay.end();
+            }
+        }
+        if let Some(replay) = self.replay.take() {
+            replay.end();
+        }
+    }
+
+    /// How long to leave it, after `failures` in a row, before trying again.
+    pub(crate) fn patience(failures: u32) -> Time {
+        if failures == 0 { 0.0 } else { (5.0 * 2f64.powi(failures.min(10) as i32 - 1)).min(60.0) }
     }
 
     /// Begins the background recording once the app is up; and begins it
     /// again if it has ended, as it does when the screen is locked or a
     /// display is unplugged, or if it is not what is now asked for.
     pub(crate) fn check_replay(&mut self) {
+        if self.replaying != self.choices.replay {
+            self.replay_failures = 0;
+            return self.keep_replay();
+        }
         let going = match &mut self.replay {
             Some(replay) => replay.running() && self.choices.replay.minutes > 0,
-            None => self.choices.replay.minutes == 0,
+            None => self.choices.replay.minutes == 0 || self.replay_starting.is_some() || frp::now() - self.replay_failed < Self::patience(self.replay_failures),
         };
-        if !going || self.replaying != self.choices.replay {
+        if !going {
             self.keep_replay();
         }
     }
@@ -295,12 +379,17 @@ impl Recorder {
         let when = chrono::Local::now().format("%Y-%m-%d at %H.%M.%S").to_string();
         self.replay_note = Some("Saving…".into());
         // Each display's as a movie of its own.
-        for (display, pieces, about, sounds) in kept {
-            let name = if several { format!("Neo Replay {when}, display {}.mp4", display + 1) } else { format!("Neo Replay {when}.mp4") };
-            let path = self.dir.join(name);
-            let save = move || capture::save_replay(&pieces, about, &sounds, &path);
+        self.saves.retain(|s| !s.is_finished());
+        for ready in kept {
+            let name = if several { format!("Neo Replay {when}, display {}", ready.display + 1) } else { format!("Neo Replay {when}") };
+            let path = untaken(&self.dir, &name);
+            // Taken at once, so that another asked for in the same second has a name of its own.
+            let _ = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::File::create_new(&path));
+            let save = move || capture::save_replay(&ready, &path);
             match self.proxy.clone() {
-                Some(proxy) => drop(std::thread::spawn(move || proxy.send(Msg::ReplaySaved(save())))),
+                Some(proxy) => self.saves.push(std::thread::spawn(move || {
+                    proxy.send(Msg::ReplaySaved(save()));
+                })),
                 None => self.apply_to_pane(Msg::ReplaySaved(save())),
             }
         }
@@ -358,12 +447,11 @@ impl Recorder {
                 self.check_replay();
                 self.quiet_until = Some(frp::now() + NUMBERING);
                 // Each display chosen says which it is: its number, on it, for a moment.
-                let by = self.scale.max(1.0);
                 let chosen: Vec<(u32, Rect)> = self
                     .displays
                     .iter()
                     .filter(|d| display == -1 || d.0 as i32 + 1 == display)
-                    .map(|(n, (x, y, w, h))| (n + 1, Rect::new(*x as f32 / by, *y as f32 / by, *w as f32 / by, *h as f32 / by)))
+                    .map(|(n, (x, y, w, h))| (n + 1, pane::logical(Rect::new(*x as f32, *y as f32, *w as f32, *h as f32), self.scale)))
                     .collect();
                 if !cfg!(test) {
                     identify::show(&chosen);
@@ -378,6 +466,7 @@ impl Recorder {
                 self.check_replay();
             }
             Msg::ReplayCheck => self.check_replay(),
+            Msg::ReplayBegun(number, begun) => self.replay_begun(number, begun),
             Msg::SaveReplay => self.save_replay(),
             Msg::ReplaySaved(saved) => self.replay_saved(saved),
             Msg::Pressed(id) => {
@@ -447,7 +536,11 @@ impl Recorder {
                 }
             }
             // The programs playing a recording would otherwise carry on.
-            Msg::Unwatch | Msg::Exiting => self.watching = None,
+            Msg::Unwatch => self.watching = None,
+            Msg::Exiting => {
+                self.watching = None;
+                self.end_replay();
+            }
             Msg::Toggle => self.with_player(Watching::toggle),
             Msg::Seek(to) => self.with_player(|w| w.seek(to as f64)),
             Msg::Skip(by) => self.with_player(|w| w.seek((w.position + by).min(w.duration))),

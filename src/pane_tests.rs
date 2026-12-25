@@ -363,6 +363,34 @@ fn the_tray_brings_it_out_and_says_what_is_kept() {
     assert_eq!(Recorder::new(false).tray_now().replay, None, "nowhere to turn it on without the pane");
 }
 
+#[test]
+fn it_is_put_away_only_where_something_can_bring_it_back() {
+    let mut r = paned();
+    assert!(!r.can_hide(), "no tray and no shortcut");
+    // Another program has the shortcut that opens NeoCap, and not the rest.
+    r.bound.push((Action::Screenshot, hotkeys::bound(&Action::Screenshot.default_keys()).unwrap()));
+    assert!(!r.can_hide());
+    r.bound.push((Action::Open, hotkeys::bound(&Action::Open.default_keys()).unwrap()));
+    assert!(r.can_hide());
+}
+
+#[test]
+fn two_replays_saved_in_one_second_have_names_of_their_own() {
+    let dir = std::env::temp_dir().join(format!("neo-cap-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = crate::pane_state::untaken(&dir, "Neo Replay");
+    assert_eq!(first, dir.join("Neo Replay.mp4"));
+    std::fs::write(&first, "").unwrap();
+    assert_eq!(crate::pane_state::untaken(&dir, "Neo Replay"), dir.join("Neo Replay (2).mp4"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_replay_that_will_not_begin_is_tried_less_and_less_often() {
+    let waits: Vec<Time> = (0..8).map(Recorder::patience).collect();
+    assert_eq!(waits, [0.0, 5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0]);
+}
+
 /// Once the app is up it has windows of its own that belong to other
 /// threads, and asking those for their titles used to wait for ever:
 /// choosing Window froze the app on Windows.

@@ -230,6 +230,18 @@ struct Recorder {
     replay: Option<capture::Replay>,
     replaying: Replaying,
     replay_note: Option<String>,
+    /// How many times one has been asked for, so that one that arrives after
+    /// another was asked for is known for what it is.
+    replay_asked: u64,
+    /// One being begun, on a thread of its own.
+    replay_starting: Option<(capture::Begun, std::thread::JoinHandle<()>)>,
+    /// Failures to begin one, in a row, and when the last was.
+    replay_failures: u32,
+    replay_failed: Time,
+    /// Replays being saved.
+    saves: Vec<std::thread::JoinHandle<()>>,
+    /// Something has been recorded or taken, or begun to be.
+    worked: bool,
     /// The displays there are, as the background recording numbers them.
     displays: Vec<(u32, (i32, i32, i32, i32))>,
     tray: Option<Tray>,
@@ -356,6 +368,8 @@ enum Msg {
     ReplaySaved(Result<Saved, String>),
     /// See that the background recording is still going, as it was asked for.
     ReplayCheck,
+    /// The background recording asked for by this number has begun, or has not.
+    ReplayBegun(u64, capture::Begun),
     /// A shortcut was pressed: the system's number for it.
     Pressed(u32),
     /// The pane's page.
@@ -578,6 +592,12 @@ impl Recorder {
             replay: None,
             replaying: Replaying::default(),
             replay_note: None,
+            replay_asked: 0,
+            replay_starting: None,
+            replay_failures: 0,
+            replay_failed: 0.0,
+            saves: vec![],
+            worked: false,
             displays: vec![],
             tray: None,
             tray_state: TrayState::default(),
@@ -639,7 +659,7 @@ impl Recorder {
 
     /// Whether a hidden window can be brought back: by the shortcut or the tray.
     fn can_hide(&self) -> bool {
-        self.hotkeys.is_some() || self.tray.is_some()
+        self.tray.is_some() || self.bound.iter().any(|(action, _)| *action == Action::Open)
     }
 
     /// Adds the tray icon. Called once the event loop is running, which
@@ -787,6 +807,12 @@ impl Recorder {
     /// could not be started, so the caller can fall back to the frame.
     fn start_pick(&mut self) -> bool {
         // NeoCap's own overlay needs to know how big the screen is.
+        // Over the display the pointer is on, which NeoCap may not have been on last.
+        if self.pane && self.proxy.is_some() && self.own_overlay && self.screen != Rect::ZERO
+            && let Some(display) = pane::display_under_pointer()
+        {
+            self.screen = pane::logical(display, self.scale);
+        }
         self.overlay = self.own_overlay && self.screen != Rect::ZERO;
         self.overlay_at = None;
         self.drag = None;
@@ -989,6 +1015,8 @@ impl Recorder {
         }
         if self.pane {
             self.hear_other_copies(proxy.clone());
+            // What a run that ended by force left behind, whether or not another replay is wanted.
+            std::thread::spawn(|| capture::sweep_ended(&std::env::temp_dir()));
             // Which encoder this computer has is found out now, behind the
             // window, so that the first recording does not wait to learn it.
             capture::warm();
@@ -1138,6 +1166,8 @@ impl Recorder {
                     }
                     self.subject = match &target {
                         Target::Screen => None,
+                        // Windows tells a window's place in the screen's own pixels.
+                        Target::Window(w) if cfg!(windows) => Some(pane::logical(w.frame, self.scale)),
                         Target::Window(w) => Some(w.frame),
                         Target::Area(r) => Some(*r),
                     };
@@ -1425,7 +1455,7 @@ impl Recorder {
                 if let Some(session) = self.session.take() {
                     let _ = session.finish(self.choices.gif);
                 }
-                self.replay = None;
+                self.end_replay();
                 self.quit = true;
             }
             Msg::Geometry(g) => {
