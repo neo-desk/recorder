@@ -1473,7 +1473,6 @@ impl Recorder {
                 }
                 self.screen = g.screen;
                 self.scale = g.scale;
-                self.pane_moved(g.frame);
                 // The flash's window has been put over the screen: its hold is counted from now.
                 if matches!(self.phase, Phase::Flash(_)) && !self.flash_up && g.frame.w >= g.screen.w - 2.0 && g.frame.h >= g.screen.h - 2.0 {
                     (self.flash_up, self.flash_asked) = (true, Some(frp::now()));

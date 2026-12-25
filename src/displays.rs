@@ -115,7 +115,6 @@ pub fn under_pointer() -> Option<Place> {
 unsafe extern "C" {
     fn neo_display_under_pointer(out: *mut f64) -> std::ffi::c_int;
     fn neo_over_everything();
-    fn neo_cover_display();
     fn neo_note_front_app();
     fn neo_give_back_front();
 }
@@ -135,16 +134,6 @@ pub fn over_everything() {
     // SAFETY: AppKit calls with no arguments, on the main thread, where updates run.
     unsafe {
         neo_over_everything();
-    }
-}
-
-/// Has the pane cover its display again, on macOS, where the system moves a
-/// window clear of the menu bar and the Dock.
-pub fn cover_display() {
-    #[cfg(target_os = "macos")]
-    // SAFETY: as in `over_everything`.
-    unsafe {
-        neo_cover_display();
     }
 }
 
