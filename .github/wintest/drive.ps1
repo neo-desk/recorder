@@ -43,18 +43,9 @@ function Say($n) { "$n : alive=$(-not $app.HasExited) windows=$([U]::Windows($ap
 function Shot($n) { $i=[U]::Grab(); $i.Save("$shots/$n.png"); $i.Dispose(); Say $n }
 $CTRL=0x11; $SHIFT=0x10
 function Busy($what) { $p=Get-Process -Id $app.Id; $c0=$p.TotalProcessorTime; Start-Sleep 5; $p.Refresh(); "$what, processor use: $([math]::Round(($p.TotalProcessorTime-$c0).TotalSeconds/5*100))% of a core, memory $([math]::Round($p.WorkingSet64/1MB)) MB" }
-$app = Start-Cap @('--include-bar'); Start-Sleep 5
-[U]::Keys($CTRL,$SHIFT,0x52); [U]::Burst($shots,'a-first',900); Start-Sleep 1; Busy 'pane open'
-[U]::Keys(0x1B); [U]::Burst($shots,'b-back',700); Start-Sleep 1
-[U]::Keys($CTRL,$SHIFT,0x52); [U]::Burst($shots,'c-second',900); Start-Sleep 1; [U]::Keys(0x1B); Start-Sleep 1
-[U]::Keys($CTRL,$SHIFT,0x52); [U]::Burst($shots,'d-third',900); Start-Sleep 1
-[U]::Click(342,35); Start-Sleep 1; Shot '32-settings'; [U]::Keys(0x1B); Start-Sleep 1
-"record a window, then end NeoCap by force:"
-[U]::Click(140,145); Start-Sleep 4; "ffmpeg running: $(@(Get-Process ffmpeg -ErrorAction SilentlyContinue).Count)"
-$app.Kill(); $app.WaitForExit(); Start-Sleep 2; "ffmpeg after NeoCap was ended by force: $(@(Get-Process ffmpeg -ErrorAction SilentlyContinue).Count)"
-$app = Start-Cap @('--mode','window'); Start-Sleep 4; Say 'alone, asked for a window'; $app.Kill(); $app.WaitForExit()
-$app = Start-Cap @(); Start-Sleep 4
-$b2 = Start-Process $exe -ArgumentList '--mode','window' -PassThru; Start-Sleep 4; "second copy for one thing: running=$(-not $b2.HasExited) $([U]::Windows($b2.Id))"
-[U]::Click($b.Width-60, $b.Height/2); Start-Sleep 2; "put away, it ends: $($b2.HasExited)"; if (-not $b2.HasExited) { $b2.Kill() }
-$app.Kill(); Get-Content shots/err.txt, shots/out.txt; $np.Kill()
+$env:NEO_TRIAL_COUNT = '1'
+$app = Start-Cap @('--include-bar'); Start-Sleep 4; Busy 'hidden'
+[U]::Keys($CTRL,$SHIFT,0x52); Start-Sleep 4; Busy 'pane open'; Busy 'pane open still'
+[U]::Move($b.Width-30, $b.Height-200); Start-Sleep 1; Busy 'pointer elsewhere'
+[U]::Keys(0x1B); Start-Sleep 1; $app.Kill(); $app.WaitForExit(); Start-Sleep 1; Get-Content shots/err.txt; $np.Kill()
 exit 0

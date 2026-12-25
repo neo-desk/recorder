@@ -2293,6 +2293,20 @@ impl Reactive for NeoCap {
             .merge(&checks)
             .merge(&flash_frames);
 
+        if std::env::var_os("NEO_TRIAL_COUNT").is_some() {
+            let frames = std::rc::Rc::new(std::cell::Cell::new(0u32));
+            let since = std::rc::Rc::new(std::cell::Cell::new(std::time::Instant::now()));
+            let said = std::rc::Rc::new(RefCell::new(std::collections::BTreeMap::<String, u32>::new()));
+            let tell = { let (frames, since, said) = (frames.clone(), since.clone(), said.clone()); move || {
+                if since.get().elapsed() > Duration::from_secs(1) {
+                    eprintln!("trial: {} frames in {:?}, {:?}", frames.replace(0), since.get().elapsed(), said.take());
+                    since.set(std::time::Instant::now());
+                }
+            } };
+            let t2 = tell.clone();
+            keep.push(io.frames.listen(move |_| { frames.set(frames.get() + 1); tell(); }));
+            keep.push(msgs.listen(move |m| { let d = format!("{m:?}"); let name = if d.starts_with("Geometry") { d.chars().take(260).collect() } else { d.split(['(', ' ', '{']).next().unwrap_or("").to_owned() }; *said.borrow_mut().entry(name).or_default() += 1; t2(); }));
+        }
         let choices = msgs.fold(first, |c, m| c.step(&m));
         let env = shared.desktop.map(Env::of);
         let context = choices.zip(&env, |c, e| (c, e));
