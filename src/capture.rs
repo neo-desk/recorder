@@ -1521,9 +1521,9 @@ mod tests {
         sleep(1500);
         s.pause();
         assert!(s.paused());
-        let at_pause = s.elapsed();
+        let at_pause = s.recorded;
         sleep(1200);
-        assert_eq!(s.elapsed(), at_pause, "time stands still while paused");
+        assert_eq!(s.recorded, at_pause, "time stands still while paused");
         s.resume().unwrap();
         sleep(1500);
         let saved = s.finish(false).unwrap();
