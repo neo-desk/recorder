@@ -15,7 +15,7 @@ record-computer-sound = true
 [shortcuts]
 open = "Ctrl+Shift+R"              # shows and hides NeoCap, and stops a recording
 screenshot = "Ctrl+Shift+S"
-save-replay = "Alt+F10"            # keeps the last few minutes; "none" turns a shortcut off
+save-replay = "Ctrl+Alt+S"          # keeps the last few minutes; "none" turns a shortcut off
 ```
 
 With the pane come instant replay (the last few minutes of the screen are kept as it goes, to be saved after the fact), choosing the shortcuts, and a number shown on each display while one is picked. On Windows recordings use the graphics card's encoder where there is one, and can have the computer's sound; which device it is taken from cannot be chosen there yet.
