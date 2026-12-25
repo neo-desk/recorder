@@ -1,0 +1,33 @@
+26.7.3
+frame (0.0, 0.0, 1024.0, 768.0) visible (0.0, 63.0, 1024.0, 674.0) scale 1.0
+trusted to post events: true to record: true
+/opt/homebrew/bin/ffmpeg
+70-opened-as-it-starts: front=NeoCap [NeoCap 0,0 1024x768 level 25] recordings=2
+cpu   1.6   0:00.99
+cpu   1.7   0:01.05
+and shut: front=TextEdit recordings=2
+out 1: 0ms:0 313ms:440 351ms:297 372ms:340 387ms:363 404ms:389 424ms:402 438ms:29 457ms:80 470ms:36 491ms:420  (150 looks)
+back 1: 0ms:420 264ms:418 350ms:440 379ms:4 401ms:0  (16 looks)
+after escape 1: front=TextEdit recordings=2
+out 2: 0ms:0 387ms:440 415ms:234 463ms:388 500ms:412 534ms:36 562ms:420  (99 looks)
+back 2: 0ms:420 261ms:419 276ms:354 291ms:267 311ms:440 346ms:107 360ms:61 375ms:37 397ms:20 410ms:9 430ms:3 442ms:0  (125 looks)
+after escape 2: front=TextEdit recordings=2
+out 3: 0ms:0 259ms:28 268ms:440 314ms:258 331ms:308 347ms:346 363ms:374 379ms:394 395ms:407 413ms:415 427ms:419 442ms:420  (170 looks)
+back 3: 0ms:420 254ms:419 275ms:402 288ms:310 307ms:232 321ms:440 354ms:78 373ms:48 389ms:27 405ms:13 422ms:5 439ms:1 453ms:0  (112 looks)
+after escape 3: front=TextEdit recordings=2
+10-typed-after: front=TextEdit recordings=2
+clicked beside: front=TextEdit recordings=2
+shortcut again: front=TextEdit recordings=2
+30-player: front=NeoCap [NeoCap 0,0 1024x768 level 25] recordings=2
+escape: player: front=NeoCap [NeoCap 0,0 1024x768 level 25] recordings=2
+escape: pane: front=TextEdit recordings=2
+50-recording: front=NeoCap [NeoCap 362,612 300x60 level 25] recordings=2
+51-stopped: front=NeoCap [NeoCap 0,0 1024x768 level 25] recordings=3
+Neo Recording 2026-12-23 at 08.05.00.mp4
+Neo Recording 2026-12-24 at 19.17.00.mp4
+Neo Recording 2026-12-25 at 23.56.35.mov
+60-full-screen-app: front=TextEdit recordings=3
+61-over-it: front=NeoCap [NeoCap 0,0 1024x768 level 25] recordings=3
+62-back: front=TextEdit recordings=3
+.github/mactrial/drive.sh: line 24:  5424 Terminated: 15          $N --dir "$R" --include-bar 2> shots/err.txt
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
