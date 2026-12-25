@@ -6,6 +6,7 @@ func rect(_ s: NSScreen) -> String { "frame \(s.frame) visible \(s.visibleFrame)
 switch a[1] {
 case "open": key(15, [.maskCommand, .maskShift])
 case "esc": key(53, [])
+case "new": key(45, [.maskCommand])
 case "save": key(1, [.maskCommand, .maskAlternate])
 case "h": key(4, [.maskShift])
 case "type": key(0, [])

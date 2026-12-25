@@ -32,8 +32,15 @@ pub const SKIP: f64 = 5.0;
 pub const SLIDE: Time = 0.2;
 /// How long the pane is held off the screen first, while its window is put
 /// up: on Windows a window is some 150 ms from being asked for to being
-/// seen, and without this the slide is half over by then.
-pub const HOLD: Time = if cfg!(windows) { 0.12 } else { 0.0 };
+/// seen, and without this the slide is half over by then. On macOS it is
+/// some 60 ms.
+pub const HOLD: Time = if cfg!(windows) {
+    0.12
+} else if cfg!(target_os = "macos") {
+    0.06
+} else {
+    0.0
+};
 
 /// What the pane is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

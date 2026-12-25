@@ -1,5 +1,5 @@
 //! NeoCap as a pane. The recorder's other tests are in `main`, and are of
-//! the window it is on other systems.
+//! the window it can be instead.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use neo_desktop::capture_keys::{Action, Combo};
 
 use crate::capture::{Saved, Target};
 use crate::displays::Place;
-use crate::pane::{self, Page, SKIP, SLIDE, Slide};
+use crate::pane::{self, Page, SLIDE, Slide};
 use crate::tray::TrayAction;
 use crate::{BAR, FRAME, Intent, Mode, Msg, NeoCap, Phase, Recorder, hotkeys, settings};
 
@@ -203,7 +203,7 @@ fn it_goes_when_something_else_is_turned_to() {
     change(&h, |r| r.quiet_until = Some(frp::now() + 30.0));
     lose(&mut h);
     assert!(state(&h).visible);
-    // The window, on other systems, goes behind like any other.
+    // The window goes behind like any other.
     let mut r = Recorder::new(false);
     r.inline = true;
     let mut h = running(r);
@@ -335,8 +335,8 @@ fn a_recording_is_watched_in_the_pane_and_put_away_with_it() {
         let w = r.watching.as_ref().expect("a player");
         assert!(w.playing && w.error.is_none() && (w.duration - 8.0).abs() < 0.5, "{} {:?}", w.duration, w.error);
     });
-    send(&mut h, Msg::Skip(SKIP));
-    assert!(with(&h, |r| r.watching.as_ref().unwrap().position >= SKIP));
+    send(&mut h, Msg::Skip(pane::SKIP));
+    assert!(with(&h, |r| r.watching.as_ref().unwrap().position >= pane::SKIP));
     send(&mut h, Msg::Toggle);
     assert!(!with(&h, |r| r.watching.as_ref().unwrap().playing));
     // Esc puts the player away first, then the pane.

@@ -33,15 +33,15 @@ int neo_display_under_pointer(double *out) {
 void neo_over_everything(void) {
     for (NSWindow *window in NSApp.windows) {
         // Only the one that has been told to keep on top: not a menu, nor the menu bar icon's.
-        if (window.level != NSFloatingWindowLevel) {
-            continue;
+        if (window.level == NSFloatingWindowLevel) {
+            window.level = NSStatusWindowLevel;
+            NSWindowCollectionBehavior with = window.collectionBehavior & ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorMoveToActiveSpace);
+            window.collectionBehavior = with | NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         }
-        window.level = NSStatusWindowLevel;
-        NSWindowCollectionBehavior with = window.collectionBehavior & ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorMoveToActiveSpace);
-        window.collectionBehavior = with | NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-        // Shown before it was raised, the pane was moved down clear of the menu bar.
+        // Shown before it was raised, as when NeoCap has just been started,
+        // the pane is moved and cut down to fit between the two.
         NSRect all = window.screen.frame;
-        if (window.visible && NSWidth(window.frame) == NSWidth(all) && !NSEqualRects(window.frame, all)) {
+        if (window.level == NSStatusWindowLevel && window.visible && NSWidth(window.frame) == NSWidth(all) && !NSEqualRects(window.frame, all)) {
             [window setFrame:all display:YES];
         }
     }
