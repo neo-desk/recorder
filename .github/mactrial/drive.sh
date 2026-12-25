@@ -13,7 +13,7 @@ say() { echo "$1: $($U say $A) recordings=$(ls "$R" | wc -l | tr -d ' ')"; }
 shot() { screencapture -x $S/$1.png; say $1; }
 $U move 700 400
 $N --dir "$R" --include-bar 2>shots/err.txt & A=$!
-sleep 5; shot 70-opened-as-it-starts; $U esc; sleep 1; say 'and shut'
+sleep 5; shot 70-opened-as-it-starts; echo "cpu $(ps -o %cpu=,cputime= -p $A)"; sample $A 2 -file $S/sample.txt >/dev/null 2>&1; echo "cpu $(ps -o %cpu=,cputime= -p $A)"; $U esc; sleep 1; say 'and shut'
 for n in 1 2 3; do ( sleep .15; $U open ) & echo "out $n: $($U slide 1200 300)"; sleep .5; ( sleep .15; $U esc ) & echo "back $n: $($U slide 900 300)"; sleep .5; say "after escape $n"; done
 $U type; sleep .5; shot 10-typed-after
 $U open; sleep 1.5; $U click 900 560; sleep 1; say 'clicked beside'
