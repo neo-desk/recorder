@@ -1,0 +1,25 @@
+26.7.3
+frame (0.0, 0.0, 1024.0, 768.0) visible (0.0, 63.0, 1024.0, 674.0) scale 1.0
+trusted to post events: true to record: true
+/opt/homebrew/bin/ffmpeg
+31:48: execution error: TextEdit got an error: AppleEvent timed out. (-1712)
+00-before: front=TextEdit recordings=2
+10-out: 12 pictures
+11-open: front=neo-recorder [NeoCap 0,0 1024x768 level 3] recordings=2
+20-back: 11 pictures
+21-gone: front=neo-recorder recordings=2
+22-typed: front=neo-recorder recordings=2
+30-player: front=neo-recorder [NeoCap 0,0 1024x768 level 3] recordings=2
+31-player-closed: front=neo-recorder recordings=2
+33-clicked-beside: front=Finder recordings=2
+shortcut twice: front=neo-recorder recordings=2
+50-recording: front=neo-recorder [NeoCap 362,612 300x60 level 3] recordings=2
+51-stopped: front=neo-recorder [NeoCap 0,0 1024x768 level 3] recordings=3
+total 4392
+drwxr-xr-x   5 runner  staff      160 Dec 25 22:34 .
+drwxr-xr-x  11 runner  staff      352 Dec 25 22:30 ..
+-rw-r--r--   1 runner  staff     8787 Dec 25 22:31 Neo Recording 2026-12-23 at 08.05.00.mp4
+-rw-r--r--   1 runner  staff  1980278 Dec 25 22:31 Neo Recording 2026-12-24 at 19.17.00.mp4
+-rw-------   1 runner  staff   104620 Dec 25 22:34 Neo Recording 2026-12-25 at 22.34.00.mov
+cpu time hidden:   0:01.59 ->   0:01.67
+.github/mactrial/drive.sh: line 20: 11906 Terminated: 15          target/release/neo-recorder --dir "$R" --hidden --include-bar 2> shots/err.txt
