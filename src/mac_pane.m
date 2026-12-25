@@ -39,6 +39,11 @@ void neo_over_everything(void) {
         window.level = NSStatusWindowLevel;
         NSWindowCollectionBehavior with = window.collectionBehavior & ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorMoveToActiveSpace);
         window.collectionBehavior = with | NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        // Shown before it was raised, the pane was moved down clear of the menu bar.
+        NSRect all = window.screen.frame;
+        if (window.visible && NSWidth(window.frame) == NSWidth(all) && !NSEqualRects(window.frame, all)) {
+            [window setFrame:all display:YES];
+        }
     }
 }
 

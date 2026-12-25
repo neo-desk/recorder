@@ -195,6 +195,13 @@ impl Recorder {
         self.keys[action.index()].as_ref().map(Combo::shown)
     }
 
+    /// Whether `action`'s shortcut is NeoCap's to take from every other app.
+    /// Only the pane has the background recording's, and it is left alone
+    /// while nothing is recorded: on macOS ⌘⌥S is Save As, and Finder's.
+    pub(crate) fn listens_for(&self, action: Action) -> bool {
+        action != Action::SaveReplay || (self.pane && (cfg!(windows) || (self.choices.replay.minutes > 0 && capture::can_replay())))
+    }
+
     /// Binds the shortcuts as they now are. While one is being chosen none
     /// is bound, so that whatever is pressed reaches the pane.
     pub(crate) fn register_keys(&mut self) {
@@ -207,8 +214,7 @@ impl Recorder {
         }
         self.taken.clear();
         for action in Action::ALL {
-            // Only the pane has the background recording's.
-            if action == Action::SaveReplay && !self.pane {
+            if !self.listens_for(action) {
                 continue;
             }
             let Some(key) = self.keys[action.index()].as_ref().and_then(hotkeys::bound) else { continue };
@@ -262,7 +268,7 @@ impl Recorder {
                 // A modifier on its own is the beginning of something.
                 let Some(keys) = hotkeys::pressed(k) else { return };
                 if !hotkeys::fit_for_anywhere(&keys) {
-                    self.key_note = Some("Hold Ctrl, Alt or Win with it, or use a function key.".into());
+                    self.key_note = Some(if cfg!(target_os = "macos") { "Hold ⌘, ⌥ or ⌃ with it, or use a function key." } else { "Hold Ctrl, Alt or Win with it, or use a function key." }.into());
                 } else if let Some(other) = Action::ALL.into_iter().find(|a| *a != action && self.keys[a.index()].as_ref() == Some(&keys)) {
                     self.key_note = Some(format!("Those are already the keys to: {}.", other.label().to_lowercase()));
                 } else {
@@ -445,6 +451,7 @@ impl Recorder {
             // The choices have taken these in already.
             Msg::ReplayMinutes(minutes) => {
                 settings::keep(|f| f.set(&["background-recording-minutes"], minutes as f64));
+                self.register_keys();
                 self.check_replay();
             }
             Msg::ReplayOn(display) => {
@@ -515,9 +522,10 @@ impl Recorder {
                 self.slide = Slide::OUT;
             }
             Msg::Focus(focused) => {
+                let focused = focused || (self.up && self.has_focus && self.proxy.is_some() && displays::still_has_keyboard());
                 let had = std::mem::replace(&mut self.has_focus, focused);
                 // Shown as the app started, the window was not yet there to be raised.
-                if focused && self.proxy.is_some() {
+                if focused && self.pane && self.proxy.is_some() {
                     displays::over_everything();
                 }
                 // Gone to something else: the pane gets out of its way.

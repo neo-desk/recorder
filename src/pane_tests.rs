@@ -426,3 +426,15 @@ fn a_menu_of_devices_opens_over_the_pane() {
     assert!(with(&h, |r| r.device_menu.is_none() && r.pane_up()));
     assert_eq!(pane::PANE_W, 420.0);
 }
+
+#[test]
+fn the_replays_shortcut_is_left_to_other_apps_while_nothing_is_kept() {
+    let mut r = paned();
+    r.choices.replay.minutes = 0;
+    assert_eq!(r.listens_for(Action::SaveReplay), cfg!(windows));
+    assert!(r.listens_for(Action::Open) && r.listens_for(Action::Screenshot));
+    r.choices.replay.minutes = 5;
+    assert_eq!(r.listens_for(Action::SaveReplay), crate::capture::can_replay());
+    r.pane = false;
+    assert!(!r.listens_for(Action::SaveReplay));
+}

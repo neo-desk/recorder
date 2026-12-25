@@ -510,7 +510,7 @@ mod settings {
     /// Whether NeoCap is a pane that slides in over the screen, as it is
     /// unless `look` says `window` or no window can be placed here.
     pub fn pane() -> bool {
-        crate::displays::can_place() && look(File::app("neo-recorder").text(&["look"]))
+        neo::can_place_windows() && look(File::app("neo-recorder").text(&["look"]))
     }
 
     pub fn look(said: Option<&str>) -> bool {
@@ -1197,6 +1197,8 @@ impl Recorder {
                     return;
                 }
                 let target = target.clone();
+                #[cfg(target_os = "macos")]
+                let target = if self.pane { target.on_display(self.screen) } else { target };
                 let name = format!("Neo Screenshot {}.png", chrono::Local::now().format("%Y-%m-%d at %H.%M.%S"));
                 let path = self.shots_dir.join(name);
                 let options = Options { scale: self.scale, ..Default::default() };
@@ -1224,7 +1226,9 @@ impl Recorder {
                     on: self.here(),
                 };
                 let path = self.dir.join(name);
-                match Session::start(target.clone(), options, path.clone()) {
+                #[cfg(target_os = "macos")]
+                let target = if self.pane { target.on_display(self.screen) } else { target };
+                match Session::start(target, options, path.clone()) {
                     Ok(session) => {
                         self.say("recording-started", json!({ "mode": self.mode.name(), "path": path.display().to_string() }));
                         self.session = Some(session);

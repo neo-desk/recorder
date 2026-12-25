@@ -43,22 +43,26 @@ fn clear_of_panels(display: Rect, area: Option<Rect>) -> Rect {
     if left.w < display.w / 2.0 || left.h < display.h / 2.0 { display } else { left }
 }
 
-/// Whether a window can be put where an app wants it, which a pane has to
-/// be: everywhere but on Wayland with no XWayland (`DISPLAY`) beside it.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-fn placeable(wayland: Option<&str>, display: Option<&str>) -> bool {
-    wayland.is_none_or(str::is_empty) || display.is_some_and(|d| !d.is_empty())
+/// Whether NeoCap still has the keyboard, though told it has gone. Under
+/// X11 the keys of a shortcut are taken from every window while they are
+/// held, which reads as the keyboard going to something else and coming
+/// back; asked who has it, the server knows better.
+pub fn still_has_keyboard() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return keyboard_owner().is_some_and(|pid| pid == std::process::id());
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    false
 }
 
-/// Whether there can be a pane here.
-pub fn can_place() -> bool {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let said = |name| std::env::var(name).ok();
-        placeable(said("WAYLAND_DISPLAY").as_deref(), said("DISPLAY").as_deref())
-    }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    true
+/// The program whose window has the keyboard, under X11.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn keyboard_owner() -> Option<u32> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let (x, _) = x11rb::connect(None).ok()?;
+    let window = x.get_input_focus().ok()?.reply().ok()?.focus;
+    let pid = x.intern_atom(true, b"_NET_WM_PID").ok()?.reply().ok()?.atom;
+    let said = x.get_property(false, window, pid, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?;
+    said.value32()?.next()
 }
 
 /// The display the pointer is on: where the pane comes out. `None` where
@@ -167,13 +171,5 @@ mod tests {
         assert_eq!(clear_of_panels(second, Some(Rect::new(0.0, 27.0, 3200.0, 1053.0))), Rect::new(1280.0, 27.0, 1920.0, 1053.0));
         // Nonsense, or the area of a display that has gone, is not gone by.
         assert_eq!(clear_of_panels(second, Some(Rect::new(0.0, 0.0, 1280.0, 800.0))), second);
-    }
-
-    #[test]
-    fn wayland_alone_has_no_place_for_a_pane() {
-        assert!(placeable(None, Some(":0")), "X11");
-        assert!(placeable(Some("wayland-0"), Some(":0")), "Wayland with XWayland");
-        assert!(!placeable(Some("wayland-0"), None));
-        assert!(!placeable(Some("wayland-0"), Some("")));
     }
 }
