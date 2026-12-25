@@ -1,0 +1,27 @@
+name: Mac trial
+on:
+  push:
+    branches: [claude/slide-in-pane-wintest]
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: mactrial }
+      - run: cargo test --locked 2>&1 | tail -30
+      - run: cargo build --release --locked
+      - run: swiftc -O .github/mactrial/ui.swift -o /tmp/ui
+      - run: bash .github/mactrial/drive.sh 2>&1 | tee /tmp/drive.txt
+        timeout-minutes: 6
+      - if: always()
+        run: |
+          mkdir -p shots; cp /tmp/drive.txt shots/ || true
+          rm -rf /tmp/pub; mkdir /tmp/pub; cp -r shots /tmp/pub/; cd /tmp/pub
+          git init -q -b shots; git config user.name trial; git config user.email trial@users.noreply.github.com
+          git add -A; git commit -qm "Pictures of the trial"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" shots:claude/slide-in-pane-shots
