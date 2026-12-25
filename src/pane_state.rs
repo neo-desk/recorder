@@ -82,6 +82,7 @@ impl Recorder {
     pub(crate) fn pane_moved(&self, frame: Rect) {
         if self.pane_up() && self.proxy.is_some() && self.covered().is_some_and(|all| all != frame) {
             displays::over_everything();
+            displays::cover_display();
         }
     }
 
@@ -535,6 +536,7 @@ impl Recorder {
                 // Shown as the app started, the window was not yet there to be raised.
                 if focused && self.pane && self.proxy.is_some() {
                     displays::over_everything();
+                    displays::cover_display();
                 }
                 // Gone to something else: the pane gets out of its way.
                 if had && !focused && self.up && self.quiet_until.is_none_or(|until| frp::now() >= until) {

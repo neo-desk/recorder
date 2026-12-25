@@ -38,13 +38,23 @@ void neo_over_everything(void) {
             NSWindowCollectionBehavior with = window.collectionBehavior & ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorMoveToActiveSpace);
             window.collectionBehavior = with | NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         }
-        // Shown before it was raised, as when NeoCap has just been started,
-        // the pane is moved and cut down to fit between the two.
-        NSRect all = window.screen.frame;
-        if (window.level == NSStatusWindowLevel && window.visible && NSWidth(window.frame) == NSWidth(all) && !NSEqualRects(window.frame, all)) {
-            [window setFrame:all display:YES];
-        }
     }
+}
+
+// Has the pane cover its display once more. Shown before it was raised, as
+// when NeoCap has just been started, it is moved and cut down to fit between
+// the menu bar and the Dock. Done after what is being done now: to change a
+// window's size from within the news of its size tells of it all over again.
+void neo_cover_display(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSWindow *window in NSApp.windows) {
+            NSRect all = window.screen.frame;
+            // Not the menu bar icon's, which is as high up but not so wide.
+            if (window.level == NSStatusWindowLevel && window.visible && NSWidth(window.frame) == NSWidth(all) && !NSEqualRects(window.frame, all)) {
+                [window setFrame:all display:NO];
+            }
+        }
+    });
 }
 
 static NSRunningApplication *before = nil;
