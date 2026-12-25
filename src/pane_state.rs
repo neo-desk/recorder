@@ -11,7 +11,7 @@ use neo_desktop::capture_keys::{self, Action, Combo};
 use crate::capture::{self, Options};
 use crate::pane::{self, Page, Slide, Watching};
 use crate::tray::TrayAction;
-use crate::{FRAME, Mode, Msg, POPUP, Phase, Recorder, SHOW, clock, hotkeys, identify, inbox_file, library, settings};
+use crate::{FRAME, displays, Mode, Msg, POPUP, Phase, Recorder, SHOW, clock, hotkeys, identify, inbox_file, library, settings};
 
 /// How long losing the keyboard is put down to the displays being numbered.
 const NUMBERING: Time = 3.0;
@@ -68,7 +68,7 @@ impl Recorder {
 
     /// The display the pane covers, in logical pixels.
     fn covered(&self) -> Option<Rect> {
-        self.place.map(|p| pane::logical(p, self.scale)).or((self.screen != Rect::ZERO).then_some(self.screen))
+        self.place.map(|p| p.logical(self.scale)).or((self.screen != Rect::ZERO).then_some(self.screen))
     }
 
     /// A point on the display NeoCap is on, in physical pixels.
@@ -110,6 +110,11 @@ impl Recorder {
             self.home = Some(Point::new(self.frame.x, self.frame.y));
         }
         self.worked |= !matches!(self.phase, Phase::Idle | Phase::Done(_) | Phase::Failed(_));
+        // The app NeoCap comes up over, and goes back to, is the user's.
+        let seen = self.window_state().visible;
+        if seen != std::mem::replace(&mut self.seen, seen) && self.proxy.is_some() {
+            if seen { displays::coming_up() } else { displays::going_away() }
+        }
         let up = self.pane_up();
         let was = std::mem::replace(&mut self.up, up);
         if self.stranded(was) {
@@ -123,7 +128,7 @@ impl Recorder {
         if up {
             // Where the pointer is, as the system's own overlays come out.
             if self.proxy.is_some() {
-                self.place = pane::display_under_pointer();
+                self.place = displays::under_pointer();
             }
             self.refresh_library();
             if self.proxy.is_some() {
@@ -451,7 +456,7 @@ impl Recorder {
                     .displays
                     .iter()
                     .filter(|d| display == -1 || d.0 as i32 + 1 == display)
-                    .map(|(n, (x, y, w, h))| (n + 1, pane::logical(Rect::new(*x as f32, *y as f32, *w as f32, *h as f32), self.scale)))
+                    .map(|(n, (x, y, w, h))| (n + 1, displays::logical(Rect::new(*x as f32, *y as f32, *w as f32, *h as f32), self.scale)))
                     .collect();
                 if !cfg!(test) {
                     identify::show(&chosen);
@@ -511,6 +516,10 @@ impl Recorder {
             }
             Msg::Focus(focused) => {
                 let had = std::mem::replace(&mut self.has_focus, focused);
+                // Shown as the app started, the window was not yet there to be raised.
+                if focused && self.proxy.is_some() {
+                    displays::over_everything();
+                }
                 // Gone to something else: the pane gets out of its way.
                 if had && !focused && self.up && self.quiet_until.is_none_or(|until| frp::now() >= until) {
                     self.shown = false;
