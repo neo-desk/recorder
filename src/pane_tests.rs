@@ -310,6 +310,9 @@ fn the_background_recording_has_sounds_of_its_own() {
     assert_eq!(heard(&h), (false, false, false, true), "and the other way about");
 }
 
+// Not on macOS, whose player learns how long a recording is as the app's
+// event loop runs, and here there is none.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_recording_is_watched_in_the_pane_and_put_away_with_it() {
     let dir = std::env::temp_dir().join(format!("neo-cap-watch-{}", std::process::id()));
