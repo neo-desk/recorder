@@ -203,7 +203,7 @@ fn it_goes_when_something_else_is_turned_to() {
     change(&h, |r| r.quiet_until = Some(frp::now() + 30.0));
     lose(&mut h);
     assert!(state(&h).visible);
-    // The window, on other systems, goes behind like any other.
+    // The window goes behind like any other.
     let mut r = Recorder::new(false);
     r.inline = true;
     let mut h = running(r);

@@ -77,6 +77,14 @@ impl Recorder {
         (self.screen != Rect::ZERO).then(|| (((self.screen.x + self.screen.w / 2.0) * by) as i32, ((self.screen.y + self.screen.h / 2.0) * by) as i32))
     }
 
+    /// Told where the window is: if the system moved the pane from where it
+    /// was put, it is put back.
+    pub(crate) fn pane_moved(&self, frame: Rect) {
+        if self.pane_up() && self.proxy.is_some() && self.covered().is_some_and(|all| all != frame) {
+            displays::over_everything();
+        }
+    }
+
     /// Shows NeoCap. A pane on its way out turns back from where it is.
     pub(crate) fn open(&mut self) {
         self.shown = true;
