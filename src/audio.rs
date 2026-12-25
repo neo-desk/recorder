@@ -6,13 +6,13 @@
 //! same names. Elsewhere the recorders take only the system's default
 //! input, so there is nothing to choose.
 
-use std::process::Command;
-
 /// Whether this platform can list devices and record from the one chosen.
 pub const CHOOSE: bool = cfg!(all(unix, not(target_os = "macos")));
 
-/// Whether this platform can record the sound an output is playing.
-pub const OUTPUT: bool = CHOOSE;
+/// Whether this platform can record what the computer is playing. Not on
+/// macOS yet: the system gives it only through ScreenCaptureKit, which
+/// NeoCap does not use.
+pub const OUTPUT: bool = cfg!(not(target_os = "macos"));
 
 /// Which side of the sound system a device is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub fn devices(side: Side) -> Vec<Device> {
         Side::Output => "sinks",
     };
     // The plain-text form, which every version of pactl prints; JSON came later.
-    match Command::new("pactl").env("LC_ALL", "C").args(["list", what]).output() {
+    match neo_desktop::command("pactl").env("LC_ALL", "C").args(["list", what]).output() {
         Ok(out) if out.status.success() => parse(&String::from_utf8_lossy(&out.stdout), side),
         _ => vec![],
     }

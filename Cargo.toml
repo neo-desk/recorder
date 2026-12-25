@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 neo.workspace = true
 neo-desktop.workspace = true
+neo-video.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 global-hotkey = "0.8"
 # Screenshots are put on the clipboard as pictures.
@@ -36,14 +37,18 @@ gif = "0.13"
 cc = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# What the computer is playing, and the microphone: ffmpeg cannot take the first on Windows.
+cpal = "0.15"
+# Which display the graphics card calls which, for recording one of them.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace]
 resolver = "3"
 members = ["xtask"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/neo-desk/recorder"
@@ -52,10 +57,11 @@ repository = "https://github.com/neo-desk/recorder"
 # once the toolkit has one).
 # To work on both side by side, see `.cargo/local.toml.example`.
 [workspace.dependencies]
-neo = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-armature-render = { git = "https://github.com/mcdearman/armature", rev = "c193346cdc9c9d09876d70d1d74e4e552c59282d" }
-armature = { git = "https://github.com/mcdearman/armature", rev = "c193346cdc9c9d09876d70d1d74e4e552c59282d" }
+neo = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
+neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
+neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
+neo-video = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
+neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
+neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
+armature-render = { git = "https://github.com/mcdearman/armature", rev = "5b5d5ddea4a24aaa680a7d40f41d91f6858bd95b" }
+armature = { git = "https://github.com/mcdearman/armature", rev = "5b5d5ddea4a24aaa680a7d40f41d91f6858bd95b" }

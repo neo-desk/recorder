@@ -43,18 +43,28 @@
 
 mod audio;
 mod capture;
+mod hotkeys;
+mod identify;
+mod library;
 mod media;
+mod pane;
+mod pane_state;
+mod sound;
+#[cfg(test)]
+mod pane_tests;
 mod tray;
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use global_hotkey::hotkey::{Code, HotKey, Modifiers as HotMods};
+use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use neo::prelude::*;
 use neo::{Color, Cx, CursorIcon, DrawCx, Event, EventCx, Key, KeyEvent, Limits, Point, PointerButton, Proxy, Rect, ResizeEdge, Size, Status, TextLayout, TextStyle, Widget, WindowGeometry, WindowRequest, WindowState};
+use neo_desktop::capture_keys::{self, Action, Combo};
 use neo_desktop::fs::{human_size, user_dir};
 use neo_desktop::ui::notice;
 use neo::frp::{self as frp, Behavior, Listener, Mut, Sample, Sink, Time};
@@ -68,8 +78,17 @@ use serde_json::{Value, json};
 
 use audio::Side;
 use capture::{Options, Saved, Session, Target, WindowInfo};
+use pane::{Page, Slide, Watching};
 use tray::{Tray, TrayAction, TrayState};
 
+/// Where the NeoCap that is running notes the port it hears on, and what
+/// asks it to show itself: see `one_copy`.
+fn inbox_file() -> PathBuf {
+    neo_desktop::config_dir().join("neo-cap.port")
+}
+const SHOW: &str = "\u{1}show";
+
+/// The window's size, and the pane's before it knows the screen's.
 const POPUP: Size = Size { w: 460.0, h: 700.0 };
 /// The bar shown while recording.
 const BAR: Size = Size { w: 300.0, h: 60.0 };
@@ -134,6 +153,10 @@ enum Phase {
 }
 
 struct Recorder {
+    /// NeoCap shows itself as a pane that slides in over the screen (see
+    /// `pane`), as it does on Windows, and not as a window: `look` in its
+    /// settings file.
+    pane: bool,
     mode: Mode,
     intent: Intent,
     phase: Phase,
@@ -165,6 +188,62 @@ struct Recorder {
     /// Kept alive so the shortcut stays registered.
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_error: Option<String>,
+    /// The shortcuts, in the order of [`Action::ALL`]; `None` if turned off.
+    keys: [Option<Combo>; 3],
+    /// Those the system has bound.
+    bound: Vec<(Action, HotKey)>,
+    /// Those another program has.
+    taken: Vec<Action>,
+    /// The shortcut being chosen, and why what was pressed would not do.
+    rebinding: Option<Action>,
+    key_note: Option<String>,
+    /// Whether the pane was up when last looked: see [`Recorder::settle`].
+    up: bool,
+    /// How far out it is.
+    slide: Slide,
+    /// The display it comes out on, in physical pixels.
+    place: Option<Rect>,
+    page: Page,
+    /// The window has the keyboard.
+    has_focus: bool,
+    /// Until when losing the keyboard does not put the pane away: other
+    /// copies of NeoCap are showing the displays their numbers.
+    quiet_until: Option<Time>,
+    /// Where the area frame was put when it last came up under the pane's rule.
+    framed_at: Option<Point>,
+    /// The icons of the apps whose windows are listed, by process, each
+    /// read the first time it is shown. None for one that has none.
+    window_icons: RefCell<HashMap<u32, Option<neo::Image>>>,
+    /// The recordings listed in the pane, and what has been seen inside
+    /// them, each with the size it then was.
+    clips: Vec<library::Clip>,
+    looks: HashMap<PathBuf, (u64, Option<(neo::Image, f64)>)>,
+    /// Those being looked into.
+    looking: HashSet<PathBuf>,
+    /// The recording in the pane's player.
+    watching: Option<Watching>,
+    volume: f32,
+    muted: bool,
+    /// The screen recorded in the background, its last minutes kept; what
+    /// was chosen for it when it was begun; and why it is not going, or
+    /// what became of the last saving, to say under the option.
+    replay: Option<capture::Replay>,
+    replaying: Replaying,
+    replay_note: Option<String>,
+    /// How many times one has been asked for, so that one that arrives after
+    /// another was asked for is known for what it is.
+    replay_asked: u64,
+    /// One being begun, on a thread of its own.
+    replay_starting: Option<(capture::Begun, std::thread::JoinHandle<()>)>,
+    /// Failures to begin one, in a row, and when the last was.
+    replay_failures: u32,
+    replay_failed: Time,
+    /// Replays being saved.
+    saves: Vec<std::thread::JoinHandle<()>>,
+    /// Something has been recorded or taken, or begun to be.
+    worked: bool,
+    /// The displays there are, as the background recording numbers them.
+    displays: Vec<(u32, (i32, i32, i32, i32))>,
     tray: Option<Tray>,
     tray_state: TrayState,
     autostart_error: Option<String>,
@@ -201,6 +280,10 @@ struct Recorder {
     drag: Option<(Point, Point)>,
     /// When the flash after a screenshot began, in the network's time.
     flash_from: Option<Time>,
+    /// When the flash was asked for, and whether its window has since been
+    /// put over the whole screen: see [`FLASH_HOLD`].
+    flash_asked: Option<Time>,
+    flash_up: bool,
     /// How long has been recorded, as a behavior of time: what was
     /// recorded before the last pause, and since when it has gone on.
     lap: Lap,
@@ -273,6 +356,52 @@ enum Msg {
     FlashFrame(Time),
     Tray(TrayAction),
     Autostart(bool),
+    /// How many minutes to keep ready in the background; none stops it.
+    ReplayMinutes(u32),
+    /// Which display to keep: its number from 1, or -1 for all of them.
+    ReplayOn(i32),
+    /// Whether the background recording keeps what the computer plays, and the microphone.
+    ReplayOutputSound(bool),
+    ReplayMicrophone(bool),
+    /// Save what the background recording holds.
+    SaveReplay,
+    ReplaySaved(Result<Saved, String>),
+    /// See that the background recording is still going, as it was asked for.
+    ReplayCheck,
+    /// The background recording asked for by this number has begun, or has not.
+    ReplayBegun(u64, capture::Begun),
+    /// A shortcut was pressed: the system's number for it.
+    Pressed(u32),
+    /// The pane's page.
+    Show(Page),
+    /// Begin choosing a shortcut, or leave off.
+    Rebind(Option<Action>),
+    /// A key pressed while choosing one.
+    Captured(KeyEvent),
+    ResetKeys,
+    /// The pane has had the time it takes to slide.
+    Slid,
+    /// The window gained or lost the keyboard.
+    Focus(bool),
+    /// The dimmed screen beside the pane was clicked.
+    Outside,
+    /// Look again at what has been recorded.
+    Library,
+    /// What was seen inside a recording that was this size.
+    Looked(PathBuf, u64, Option<library::Look>),
+    /// Play a recording in the pane, and put the player away.
+    Watch(PathBuf),
+    Unwatch,
+    Toggle,
+    Seek(f32),
+    Skip(f64),
+    Volume(f32),
+    Mute,
+    PlayerTick,
+    ShowFile(PathBuf),
+    OpenFolder,
+    /// The app is ending.
+    Exiting,
     /// Whether this app's window is glass when the desktop's windows are.
     Glass(bool),
     Hide,
@@ -307,6 +436,8 @@ fn commands() -> Commands<Msg> {
         .add("refresh", "Looks again at what windows there are.", || Msg::Refresh)
         .with("show-clicks", "true|false", "Shows clicks in recordings, or not.", |a| Ok(Msg::ShowClicks(a.flag(0)?)))
         .with("microphone", "true|false", "Records the microphone too, or not.", |a| Ok(Msg::Microphone(a.flag(0)?)))
+        .with("computer-sound", "true|false", "Records the computer's sound too, or not.", |a| Ok(Msg::OutputSound(a.flag(0)?)))
+        .add("save-replay", "Saves the last few minutes the background recording holds.", || Msg::SaveReplay)
         .with("gif", "true|false", "Saves recordings as GIFs instead of movies, or not.", |a| Ok(Msg::Gif(a.flag(0)?)))
         .with("launch-at-startup", "true|false", "Starts NeoCap at login, or not.", |a| Ok(Msg::Autostart(a.flag(0)?)))
         .add("show", "Shows the window.", || Msg::Tray(TrayAction::Show))
@@ -318,6 +449,7 @@ fn commands() -> Commands<Msg> {
         .add("quit", "Finishes any recording and quits.", || Msg::Quit)
         .event("recording-started", "mode, path", "A recording began: of the screen, a window or an area, to be saved at path.")
         .event("recording-saved", "path, seconds, bytes", "A recording was stopped and saved.")
+        .event("replay-saved", "path, seconds, bytes", "The last minutes of the background recording were saved.")
         .event("screenshot-saved", "path, bytes, copied", "A screenshot was saved; copied says whether it is on the clipboard too.")
         .event("failed", "error", "A recording or screenshot could not be made, or stopped early.")
 }
@@ -372,6 +504,31 @@ mod settings {
         let _ = file.save();
     }
 
+    /// Whether NeoCap is a pane that slides in over the screen, or a window:
+    /// `look`, if it says either, and else what is usual on this system.
+    pub fn pane() -> bool {
+        look(File::app("neo-recorder").text(&["look"]))
+    }
+
+    pub fn look(said: Option<&str>) -> bool {
+        match said {
+            Some("pane") => true,
+            Some("window") => false,
+            _ => cfg!(windows),
+        }
+    }
+
+    /// Keeps the choices the pane makes for good. Not from a test, which
+    /// must not write over the user's.
+    pub fn keep(set: impl FnOnce(&mut File)) {
+        if cfg!(test) {
+            return;
+        }
+        let mut file = File::app("neo-recorder");
+        set(&mut file);
+        let _ = file.save();
+    }
+
     /// Whether this is an installed copy and not one run from Cargo's build
     /// folder, which should not add itself to startup uninvited.
     pub fn installed() -> bool {
@@ -391,6 +548,7 @@ fn clock(d: Duration) -> String {
 impl Recorder {
     fn new(register_hotkey: bool) -> Self {
         Self {
+            pane: false,
             mode: Mode::Screen,
             intent: Intent::Record,
             phase: Phase::Idle,
@@ -412,6 +570,35 @@ impl Recorder {
             proxy: None,
             hotkeys: None,
             hotkey_error: None,
+            keys: Action::ALL.map(|a| Some(a.default_keys())),
+            bound: vec![],
+            taken: vec![],
+            rebinding: None,
+            key_note: None,
+            up: false,
+            slide: Slide::OUT,
+            place: None,
+            page: Page::Main,
+            has_focus: false,
+            quiet_until: None,
+            framed_at: None,
+            window_icons: Default::default(),
+            clips: vec![],
+            looks: HashMap::new(),
+            looking: HashSet::new(),
+            watching: None,
+            volume: 1.0,
+            muted: false,
+            replay: None,
+            replaying: Replaying::default(),
+            replay_note: None,
+            replay_asked: 0,
+            replay_starting: None,
+            replay_failures: 0,
+            replay_failed: 0.0,
+            saves: vec![],
+            worked: false,
+            displays: vec![],
             tray: None,
             tray_state: TrayState::default(),
             autostart_error: None,
@@ -421,13 +608,15 @@ impl Recorder {
             auto_shot: false,
             shot_in_flight: false,
             picker: None,
-            own_overlay: cfg!(target_os = "macos"),
+            own_overlay: cfg!(any(target_os = "macos", windows)),
             overlay: false,
             overlay_at: None,
             still: None,
             stilling: false,
             drag: None,
             flash_from: None,
+            flash_asked: None,
+            flash_up: false,
             lap: Lap::default(),
             clipboard: None,
             copied: None,
@@ -470,14 +659,14 @@ impl Recorder {
 
     /// Whether a hidden window can be brought back: by the shortcut or the tray.
     fn can_hide(&self) -> bool {
-        self.hotkeys.is_some() || self.tray.is_some()
+        self.tray.is_some() || self.bound.iter().any(|(action, _)| *action == Action::Open)
     }
 
     /// Adds the tray icon. Called once the event loop is running, which
     /// macOS needs.
     fn add_tray(&mut self) {
         let Some(proxy) = self.proxy.clone() else { return };
-        self.tray_state = TrayState { recording: self.busy(), autostart: self.choices.autostart };
+        self.tray_state = self.tray_now();
         // No tray is not fatal: the window and shortcut still work.
         match Tray::new(self.tray_state, move |action| {
             proxy.send(Msg::Tray(action));
@@ -485,6 +674,12 @@ impl Recorder {
             Ok(tray) => self.tray = Some(tray),
             Err(e) => eprintln!("neo-recorder: no tray icon: {e}"),
         }
+    }
+
+    /// What the tray's icon and menu should say. Only with the pane is
+    /// there anywhere to turn the background recording on.
+    fn tray_now(&self) -> TrayState {
+        TrayState { recording: self.busy(), autostart: self.choices.autostart, replay: self.pane.then(|| if self.replay.is_some() { self.replaying.minutes } else { 0 }) }
     }
 
     /// Makes startup match the setting, and points it at this copy of the app.
@@ -522,7 +717,8 @@ impl Recorder {
     fn stop(&mut self) {
         let Some(session) = self.session.take() else { return };
         self.phase = Phase::Saving;
-        self.shown = true;
+        // The pane does not come up over what was being recorded: the news of it does.
+        self.shown = !self.pane;
         let gif = self.choices.gif;
         match self.proxy.clone() {
             // Joining parts and making a GIF take a while; keep the window responsive.
@@ -536,6 +732,13 @@ impl Recorder {
 
 /// How long the screen flashes after a screenshot.
 const FLASH: Duration = Duration::from_millis(260);
+/// How long the flash is held at its brightest once its window is over
+/// the screen, before it fades. On Windows a window is some 150 ms from
+/// being put up to its first frame being seen (measured: the flash was
+/// first seen at a quarter of its strength); the fade waits that out.
+const FLASH_HOLD: Time = if cfg!(windows) { 0.18 } else { 0.0 };
+/// And how long that is waited for, in case it is never told of.
+const FLASH_WAIT: Time = 0.6;
 
 impl Recorder {
     /// Whether to flash: not with motion reduced, and not before the
@@ -579,7 +782,12 @@ impl Recorder {
             note = note.image(&saved.path);
         }
         // Tests must not reach a NeoShell that happens to be running here.
-        if !cfg!(test) && note.send() {
+        let sent = !cfg!(test) && note.send();
+        if self.pane && (sent || (self.shown && recording)) {
+            // With the pane already out, a recording appears in its list.
+            self.phase = Phase::Idle;
+            self.refresh_library();
+        } else if sent {
             self.phase = Phase::Idle;
             self.shown = false;
         } else {
@@ -599,6 +807,12 @@ impl Recorder {
     /// could not be started, so the caller can fall back to the frame.
     fn start_pick(&mut self) -> bool {
         // NeoCap's own overlay needs to know how big the screen is.
+        // Over the display the pointer is on, which NeoCap may not have been on last.
+        if self.pane && self.proxy.is_some() && self.own_overlay && self.screen != Rect::ZERO
+            && let Some(display) = pane::display_under_pointer()
+        {
+            self.screen = pane::logical(display, self.scale);
+        }
         self.overlay = self.own_overlay && self.screen != Rect::ZERO;
         self.overlay_at = None;
         self.drag = None;
@@ -617,9 +831,10 @@ impl Recorder {
         // it: that is what is shown to choose from, and what is cut from.
         if let Some(proxy) = self.proxy.clone().filter(|_| self.overlay) {
             self.stilling = true;
+            let (screen, scale) = (self.screen, self.scale);
             let file = std::env::temp_dir().join(format!("neo-cap-still-{}-{}.png", std::process::id(), chrono::Local::now().format("%H%M%S%3f")));
             std::thread::spawn(move || {
-                proxy.send(Msg::Still(capture::still(&file)));
+                proxy.send(Msg::Still(capture::still(&file, screen, scale)));
             });
         }
         if let Some(keys) = &self.hotkeys {
@@ -745,7 +960,7 @@ impl Widget<Msg> for PickArea {
 impl Recorder {
     fn window_state(&self) -> WindowState {
         let recording = self.busy();
-        let framing = self.mode == Mode::Area && self.phase == Phase::Idle;
+        let framing = self.framing();
         // Not until the screen has been taken as it stood: the overlay is not to be in that.
         if self.phase == Phase::Picking && self.overlay && !self.stilling {
             // Over the whole screen, and out of the picture it is about to take.
@@ -754,6 +969,9 @@ impl Recorder {
         if matches!(self.phase, Phase::Flash(_)) {
             // Over the whole screen for an instant, without taking the keyboard.
             return WindowState { visible: true, always_on_top: true, bare: true, size: Some(Size::new(self.screen.w, self.screen.h)), position: Some(Point::new(self.screen.x, self.screen.y)), hidden_from_capture: true, passive: true };
+        }
+        if self.pane {
+            return self.pane_state();
         }
         WindowState {
             // Out of the way for the instant a screenshot is taken.
@@ -781,6 +999,7 @@ impl Recorder {
     fn start(&mut self, proxy: Proxy<Msg>) {
         // Tests do everything in place, with nothing to report back to.
         if self.inline {
+            self.settle();
             return;
         }
         self.proxy = Some(proxy.clone());
@@ -790,28 +1009,35 @@ impl Recorder {
         if self.auto_shot {
             proxy.send(Msg::Screenshot);
         }
+        self.settle();
         if !self.register_hotkey {
             return;
         }
-        let primary = if cfg!(target_os = "macos") { HotMods::SUPER } else { HotMods::CONTROL };
-        let hotkey = HotKey::new(Some(primary | HotMods::SHIFT), Code::KeyR);
-        let shot_hotkey = HotKey::new(Some(primary | HotMods::SHIFT), Code::KeyS);
-        let shot_id = shot_hotkey.id();
-        let more_id = Self::more_key().id();
-        match GlobalHotKeyManager::new().and_then(|m| m.register_all(&[hotkey, shot_hotkey]).map(|_| m)) {
+        if self.pane {
+            self.hear_other_copies(proxy.clone());
+            // What a run that ended by force left behind, whether or not another replay is wanted.
+            std::thread::spawn(|| capture::sweep_ended(&std::env::temp_dir()));
+            // Which encoder this computer has is found out now, behind the
+            // window, so that the first recording does not wait to learn it.
+            capture::warm();
+        }
+        match GlobalHotKeyManager::new() {
             Ok(manager) => {
                 GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
                     if e.state() == HotKeyState::Pressed {
-                        proxy.send(if e.id() == more_id {
-                            Msg::PickMore
-                        } else if e.id() == shot_id {
-                            Msg::ScreenshotHotkey
-                        } else {
-                            Msg::Hotkey
-                        });
+                        proxy.send(Msg::Pressed(e.id()));
                     }
                 }));
                 self.hotkeys = Some(manager);
+                self.register_keys();
+                // Said, since otherwise the key would seem to do nothing.
+                if let Some(keys) = self.key_name(Action::SaveReplay)
+                    && self.taken.contains(&Action::SaveReplay)
+                    && self.choices.replay.minutes > 0
+                {
+                    let why = format!("Another program has {keys}, so it cannot save the background recording. Choose other keys in NeoCap's settings.");
+                    neo_desktop::notify::Notification::new("NeoCap's key is taken", why).send();
+                }
             }
             Err(e) => self.hotkey_error = Some(e.to_string()),
         }
@@ -821,7 +1047,10 @@ impl Recorder {
     fn on_key(&self, k: &KeyEvent) -> Option<Msg> {
         match k.key {
             Key::Escape if self.phase == Phase::Picking && self.overlay => Some(Msg::PickCancel),
-            Key::Enter if self.phase == Phase::Idle => Some(if self.intent == Intent::Screenshot { Msg::Screenshot } else { Msg::Record }),
+            // What is on top of the pane goes first: the player, then its settings.
+            Key::Escape if self.watching.is_some() => Some(Msg::Unwatch),
+            Key::Escape if self.page == Page::Settings && self.pane_up() => Some(Msg::Show(Page::Main)),
+            Key::Enter if self.phase == Phase::Idle && self.watching.is_none() && self.page == Page::Main => Some(if self.intent == Intent::Screenshot { Msg::Screenshot } else { Msg::Record }),
             Key::Enter if self.phase == Phase::Recording => Some(Msg::Stop),
             Key::Space if self.phase == Phase::Recording => Some(if self.session.as_ref().is_some_and(|s| s.paused()) { Msg::Resume } else { Msg::Pause }),
             Key::Escape if self.can_hide() && !self.busy() => Some(Msg::Hide),
@@ -840,11 +1069,12 @@ impl Recorder {
         let polled = matches!(m, Msg::CommandFailed(_));
         let failed = matches!(self.phase, Phase::Failed(_));
         self.apply(m);
+        self.settle();
         if let (Phase::Failed(e), false, false) = (&self.phase, failed, polled) {
             self.say("failed", json!({ "error": e }));
         }
         // Keep the tray's icon and menu in step with what just happened.
-        let state = TrayState { recording: self.busy(), autostart: self.choices.autostart };
+        let state = self.tray_now();
         if state != self.tray_state {
             self.tray_state = state;
             if let Some(tray) = &self.tray {
@@ -860,7 +1090,7 @@ impl Recorder {
             Msg::Tray(action) => match action {
                 TrayAction::Screenshot => {
                     if !self.busy() && self.phase != Phase::Saving {
-                        self.shown = true;
+                        self.open();
                         self.phase = Phase::Idle;
                         self.mode = Mode::Area;
                         self.intent = Intent::Screenshot;
@@ -868,7 +1098,7 @@ impl Recorder {
                     }
                 }
                 TrayAction::Show => {
-                    self.shown = true;
+                    self.open();
                     self.apply(Msg::Refresh);
                 }
                 TrayAction::ToggleRecording => match self.phase {
@@ -885,6 +1115,7 @@ impl Recorder {
                 },
                 // The choices have turned it over already.
                 TrayAction::ToggleAutostart => self.apply(Msg::Autostart(self.choices.autostart)),
+                TrayAction::SaveReplay => self.apply(Msg::SaveReplay),
                 TrayAction::Quit => self.apply(Msg::Quit),
             },
             Msg::Autostart(on) => {
@@ -906,7 +1137,12 @@ impl Recorder {
             }
             Msg::ShowClicks(on) => self.choices.show_clicks = on,
             Msg::Microphone(on) => self.choices.microphone = on,
-            Msg::OutputSound(on) => self.choices.output_sound = on,
+            Msg::OutputSound(on) => {
+                self.choices.output_sound = on;
+                if self.pane {
+                    settings::keep(|f| f.set(&["record-computer-sound"], on));
+                }
+            }
             Msg::Devices(side, field) => {
                 // Devices come and go, so the menu shows the ones there are now.
                 self.list_devices();
@@ -925,9 +1161,13 @@ impl Recorder {
             Msg::Record => match self.target() {
                 Ok(target) => {
                     self.intent = Intent::Record;
-                    self.home = Some(Point::new(self.frame.x, self.frame.y));
+                    if !self.pane || self.mode == Mode::Area {
+                        self.home = Some(Point::new(self.frame.x, self.frame.y));
+                    }
                     self.subject = match &target {
                         Target::Screen => None,
+                        // Windows tells a window's place in the screen's own pixels.
+                        Target::Window(w) if cfg!(windows) => Some(pane::logical(w.frame, self.scale)),
                         Target::Window(w) => Some(w.frame),
                         Target::Area(r) => Some(*r),
                     };
@@ -938,7 +1178,9 @@ impl Recorder {
             Msg::Screenshot => match self.target() {
                 Ok(target) => {
                     self.intent = Intent::Screenshot;
-                    self.home = Some(Point::new(self.frame.x, self.frame.y));
+                    if !self.pane || self.mode == Mode::Area {
+                        self.home = Some(Point::new(self.frame.x, self.frame.y));
+                    }
                     self.phase = Phase::Shooting(target);
                 }
                 Err(e) => self.phase = Phase::Failed(e),
@@ -974,6 +1216,8 @@ impl Recorder {
                     output_sound: self.choices.output_sound && !self.choices.gif && audio::OUTPUT,
                     output: audio::resolve(self.choices.output.as_deref(), &self.outputs).map(str::to_string),
                     scale: self.scale,
+                    // The display NeoCap is on is the one recorded, where there are several.
+                    on: self.here(),
                 };
                 let path = self.dir.join(name);
                 match Session::start(target.clone(), options, path.clone()) {
@@ -1029,6 +1273,7 @@ impl Recorder {
                         if self.flashes() {
                             // The fade is timed from the first frame, below.
                             self.flash_from = None;
+                            (self.flash_asked, self.flash_up) = (Some(frp::now()), false);
                             self.shown = false;
                             self.phase = Phase::Flash(saved);
                         } else {
@@ -1042,31 +1287,36 @@ impl Recorder {
                 if let (Phase::Done(_), Some(e)) = (&self.phase, self.status_after_stop.take()) {
                     self.phase = Phase::Failed(format!("Recording could not resume, so it stopped early: {e}"));
                 }
-                self.shown = true;
                 // A recording that went well is announced the same way a
-                // screenshot is, where NeoShell is there to show it.
-                if let Phase::Done(saved) = self.phase.clone() {
-                    self.announce(saved);
+                // screenshot is, where NeoShell is there to show it; one
+                // that did not is shown here.
+                match self.phase.clone() {
+                    Phase::Done(saved) => {
+                        self.shown |= !self.pane;
+                        self.announce(saved);
+                    }
+                    _ => self.shown = true,
                 }
             }
             Msg::Hotkey => match self.phase {
                 Phase::Recording => self.stop(),
                 Phase::Starting(_) => {
                     self.phase = Phase::Idle;
-                    self.shown = true;
+                    self.open();
                 }
-                Phase::Saving => {}
+                Phase::Saving if !self.pane => {}
+                _ if self.shown && !self.slide.leaving() => self.put_away(),
+                // The pane can be had while a recording is still being saved.
+                Phase::Saving => self.open(),
                 _ => {
-                    self.shown = !self.shown;
-                    if self.shown {
-                        // The shortcut comes up ready to record the whole
-                        // screen, the usual thing to want from a video. A
-                        // window or an area is one click away.
-                        self.phase = Phase::Idle;
-                        self.mode = Mode::Screen;
-                        self.intent = Intent::Record;
-                        self.apply(Msg::Refresh);
-                    }
+                    // The shortcut comes up ready to record the whole
+                    // screen, the usual thing to want from a video. A
+                    // window or an area is one click away.
+                    self.open();
+                    self.phase = Phase::Idle;
+                    self.mode = Mode::Screen;
+                    self.intent = Intent::Record;
+                    self.apply(Msg::Refresh);
                 }
             },
             // Pressed again while dragging: the same as `S`.
@@ -1108,6 +1358,8 @@ impl Recorder {
                         // From the overlay's own measure to the display's, which the still
                         // is of from its very corner, and then to the still's pixels.
                         let by = self.scale.max(1.0);
+                        // (Which is not always where the desktop begins: see `Still::corner`.)
+                        let origin = Point::new(origin.x - still.corner.0, origin.y - still.corner.1);
                         let part = (((a.x.min(b.x) + origin.x).max(0.0) * by).round() as u32, ((a.y.min(b.y) + origin.y).max(0.0) * by).round() as u32, ((a.x - b.x).abs() * by).round() as u32, ((a.y - b.y).abs() * by).round() as u32);
                         let path = self.shots_dir.join(format!("Neo Screenshot {}.png", chrono::Local::now().format("%Y-%m-%d at %H.%M.%S")));
                         self.phase = Phase::Saving;
@@ -1180,7 +1432,13 @@ impl Recorder {
                 match self.flash_from {
                     // The window is up and drawing: the fade starts now, so
                     // the time it took to appear is not taken out of it.
-                    None => self.flash_from = Some(now),
+                    // (Held a moment first where that frame is slow to be seen.)
+                    None => {
+                        let waited = self.flash_asked.map_or(Time::MAX, |since| now - since);
+                        if self.proxy.is_none() || FLASH_HOLD == 0.0 || waited >= if self.flash_up { FLASH_HOLD } else { FLASH_WAIT } {
+                            self.flash_from = Some(now);
+                        }
+                    }
                     Some(from) if now - from >= FLASH.as_secs_f64() => {
                         if let Phase::Flash(saved) = std::mem::replace(&mut self.phase, Phase::Idle) {
                             self.flash_from = None;
@@ -1190,13 +1448,14 @@ impl Recorder {
                     Some(_) => {}
                 }
             }
-            Msg::Hide => self.shown = false,
+            Msg::Hide => self.put_away(),
             Msg::Quit => {
                 self.end_pick();
                 // Finish the file rather than leave a broken one behind.
                 if let Some(session) = self.session.take() {
                     let _ = session.finish(self.choices.gif);
                 }
+                self.end_replay();
                 self.quit = true;
             }
             Msg::Geometry(g) => {
@@ -1206,14 +1465,18 @@ impl Recorder {
                 }
                 self.screen = g.screen;
                 self.scale = g.scale;
+                // The flash's window has been put over the screen: its hold is counted from now.
+                if matches!(self.phase, Phase::Flash(_)) && !self.flash_up && g.frame.w >= g.screen.w - 2.0 && g.frame.h >= g.screen.h - 2.0 {
+                    (self.flash_up, self.flash_asked) = (true, Some(frp::now()));
+                }
                 // The recording bar's own frame is not the area to record.
                 // Where the selection overlay has been put, which is not
                 // always where it was asked to go.
                 if self.overlay && self.phase == Phase::Picking {
                     self.overlay_at = Some(Point::new(g.frame.x, g.frame.y));
                 }
-                // Nor are the overlays that cover the whole screen.
-                if !self.busy() && !self.overlay && !matches!(self.phase, Phase::Flash(_)) {
+                // Nor are the overlays that cover the whole screen, or the pane's window.
+                if !self.busy() && !self.overlay && !matches!(self.phase, Phase::Flash(_)) && (!self.pane || self.framing()) {
                     self.frame = g.frame;
                 }
             }
@@ -1233,9 +1496,6 @@ impl Recorder {
                 capture::request_permission();
                 self.permitted = capture::permitted();
             }
-            Msg::FlashFrame(_) => {}
-            // The desktop's own, which `Shared` keeps.
-            Msg::Glass(_) => {}
             // A key or hook that named a command that could not run says
             // why, where nothing else is being said.
             Msg::CommandFailed(e) => {
@@ -1249,7 +1509,9 @@ impl Recorder {
                 if self.tray_state.autostart != self.choices.autostart && settings::installed() {
                     self.apply_autostart();
                 }
+                self.check_replay();
             }
+            _ => self.apply_to_pane(m),
         }
     }
 
@@ -1268,11 +1530,14 @@ impl Recorder {
             // where the display begins, not from where the overlay does.
             let origin = self.overlay_at.unwrap_or(Point::new(self.screen.x, self.screen.y));
             let scale = self.scale.max(1.0);
-            let still = self.still.as_ref().map(|(still, image)| (image.clone(), Rect::new(-origin.x, -origin.y, still.width as f32 / scale, still.height as f32 / scale)));
+            let still = self.still.as_ref().map(|(still, image)| (image.clone(), Rect::new(still.corner.0 - origin.x, still.corner.1 - origin.y, still.width as f32 / scale, still.height as f32 / scale)));
             return Element::new(PickArea { drag: self.drag, still });
         }
-        if self.window_state().bare {
+        if self.framing() {
             return self.frame_view();
+        }
+        if self.pane {
+            return self.pane_view(shown.out);
         }
         let body: Element<Msg> = match &self.phase {
             Phase::Idle => self.chooser(&shown.env),
@@ -1325,6 +1590,7 @@ fn mode_switch(mode: Mode) -> Element<Msg> {
 impl Recorder {
     fn shortcut_hint(&self) -> String {
         match &self.hotkey_error {
+            None if self.taken.contains(&Action::Open) => format!("The {SHORTCUT} shortcut is unavailable: another program has it."),
             None if self.hotkeys.is_some() && capture::can_pick() => format!("{SHORTCUT} records the screen. {SHOT_SHORTCUT} takes a screenshot: drag out an area, or press S for this window."),
             None if self.hotkeys.is_some() => format!("{SHORTCUT} records the screen; {SHOT_SHORTCUT} takes a screenshot."),
             Some(e) => format!("The {SHORTCUT} shortcut is unavailable: {e}"),
@@ -1378,7 +1644,10 @@ impl Recorder {
             let note = if self.choices.gif { "GIFs have no sound." } else { "Sound from the default input." };
             options = options.push(option("Record microphone", note.into(), self.choices.microphone && !self.choices.gif, Msg::Microphone));
         }
-        if audio::OUTPUT {
+        if audio::OUTPUT && !audio::CHOOSE {
+            let note = if self.choices.gif { "GIFs have no sound." } else { "What the computer is playing." };
+            options = options.push(option("Record computer sound", note.into(), self.choices.output_sound && !self.choices.gif, Msg::OutputSound));
+        } else if audio::OUTPUT {
             let note = if self.choices.gif {
                 "GIFs have no sound."
             } else if self.choices.microphone && self.choices.output_sound && std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -1490,7 +1759,10 @@ impl Recorder {
                 .spacing(10.0)
                 .align(Align::Center)
                 .width(Length::Fill)
-                .push(icon(icons::APP_WINDOW).size(17.0).tone(Tone::Muted))
+                .push(match self.window_icons.borrow_mut().entry(w.pid).or_insert_with(|| capture::program_of(w.pid).and_then(|program| neo_desktop::icons::of_file(&program, 40))) {
+                    Some(image) => Element::from(picture(image).width(20.0).height(20.0)),
+                    None => icon(icons::APP_WINDOW).size(17.0).tone(Tone::Muted).into(),
+                })
                 .push(label)
                 .push(text(format!("{} × {}", w.frame.w.round(), w.frame.h.round())).mono().role(TextRole::Caption).tone(Tone::Faint));
             list = list.push(Button::new(content).kind(ButtonKind::Ghost).selected(self.selected == Some(w.id)).padding([10.0, 7.0]).width(Length::Fill).align_x(Align::Start).on_press(Msg::Select(w.id)));
@@ -1748,6 +2020,23 @@ struct Choices {
     gif: bool,
     /// Start at login. Saved in `apps/neo-recorder.toml`.
     autostart: bool,
+    /// The background recording.
+    replay: Replaying,
+}
+
+/// What is asked of the background recording. Saved in
+/// `apps/neo-recorder.toml`, as `background-recording-…`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Replaying {
+    /// How many minutes it keeps; none if 0.
+    minutes: u32,
+    /// Which display it is of: one of them by its number counted from 1,
+    /// every one of them if -1, and if 0, never chosen, the one NeoCap is on.
+    on: i32,
+    /// The sounds it keeps, chosen apart from a recording's: a game's
+    /// sound, say, always, and the microphone never.
+    output_sound: bool,
+    microphone: bool,
 }
 
 impl Choices {
@@ -1763,12 +2052,20 @@ impl Choices {
             Msg::Device(Side::Output, name) => c.output = name.clone(),
             Msg::Autostart(on) => c.autostart = *on,
             Msg::Tray(TrayAction::ToggleAutostart) => c.autostart = !c.autostart,
+            Msg::ReplayMinutes(minutes) => c.replay.minutes = *minutes,
+            Msg::ReplayOn(display) => c.replay.on = *display,
+            Msg::ReplayOutputSound(on) => c.replay.output_sound = *on,
+            Msg::ReplayMicrophone(on) => c.replay.microphone = *on,
             Msg::FromFile(file) => {
                 c.input = file.input.clone();
                 c.output = file.output.clone();
                 if let Some(on) = file.autostart {
                     c.autostart = on;
                 }
+                if let Some(on) = file.output_sound {
+                    c.output_sound = on;
+                }
+                c.replay = file.replay;
             }
             _ => {}
         }
@@ -1783,12 +2080,22 @@ struct FileChoices {
     input: Option<String>,
     output: Option<String>,
     autostart: Option<bool>,
+    output_sound: Option<bool>,
+    replay: Replaying,
 }
 
 impl FileChoices {
     fn read(file: &neo_desktop::config::File) -> Self {
         let device = |key: &str| file.text(&[key]).filter(|n| !n.is_empty()).map(str::to_string);
-        Self { input: device("audio-input"), output: device("audio-output"), autostart: file.flag(&["launch-at-startup"]) }
+        let replay = Replaying {
+            minutes: file.number(&["background-recording-minutes"]).map_or(0, |n| n.clamp(0.0, 60.0) as u32),
+            on: file.number(&["background-recording-display"]).map_or(0, |n| n.clamp(-1.0, 16.0) as i32),
+            // What the computer plays unless told otherwise, being what is
+            // wanted of a game; the microphone only if asked for.
+            output_sound: file.flag(&["background-recording-computer-sound"]).unwrap_or(true),
+            microphone: file.flag(&["background-recording-microphone"]).unwrap_or(false),
+        };
+        Self { input: device("audio-input"), output: device("audio-output"), autostart: file.flag(&["launch-at-startup"]), output_sound: file.flag(&["record-computer-sound"]), replay }
     }
 }
 
@@ -1838,6 +2145,8 @@ struct Shown {
     now: Option<Time>,
     /// How long has been recorded.
     elapsed: Duration,
+    /// How far out the pane is, from 0 to 1.
+    out: f32,
 }
 
 /// A behavior's value at whatever moment it is looked at, without asking
@@ -1929,6 +2238,7 @@ impl Reactive for NeoCap {
         let shared = Shared::with(&io, self.desktop, commands(), glass);
         let first = self.recorder.choices.clone();
         let stop_after = self.recorder.stop_after;
+        let self_pane = self.recorder.pane;
         let recorder = Mut::new(self.recorder);
         // What the timers, the settings and the control send back.
         let back = Sink::<Msg>::new();
@@ -1961,12 +2271,26 @@ impl Reactive for NeoCap {
         // The flash fades over frames, which come only while it shows.
         let flashing = recorder.map(|r| matches!(r.phase, Phase::Flash(_)));
         let flash_frames = io.frames.gate(&flashing).snapshot(&io.time, |_, t| Msg::FlashFrame(t));
+        // For the pane: what is recorded or deleted while it is out, the
+        // player's clock (a slower look while paused still picks up the
+        // picture after a seek), and a look now and then at the background
+        // recording. None of these timers runs otherwise.
+        let playing = |on: bool| recorder.map(move |r| r.watching.as_ref().is_some_and(|w| w.player.is_some() && w.playing == on));
+        let looks = Happens::every_while(Duration::from_secs(2), &recorder.map(|r| r.pane_up())).map(|()| Msg::Library);
+        let plays = Happens::every_while(Duration::from_millis(16), &playing(true)).merge(&Happens::every_while(Duration::from_millis(120), &playing(false))).map(|()| Msg::PlayerTick);
+        let checks = Happens::every_while(Duration::from_secs(5), &recorder.map(|r| r.pane && r.register_hotkey && r.choices.replay.minutes > 0)).map(|()| Msg::ReplayCheck);
+        let pane = Behavior::constant(self_pane);
         let msgs = io
             .ui
             .merge(&back.event())
             .merge(&from_file)
             .merge(&io.close_requested.snapshot(&recorder.map(|r| r.on_close()), |(), m| m))
             .merge(&io.geometry.map(Msg::Geometry))
+            .merge(&io.focus_changed.gate(&pane).map(Msg::Focus))
+            .merge(&io.exiting.map(|()| Msg::Exiting))
+            .merge(&looks)
+            .merge(&plays)
+            .merge(&checks)
             .merge(&flash_frames);
 
         let choices = msgs.fold(first, |c, m| c.step(&m));
@@ -1995,7 +2319,7 @@ impl Reactive for NeoCap {
             })
             );
         }
-        for name in ["recording-started", "recording-saved", "screenshot-saved", "failed"] {
+        for name in ["recording-started", "recording-saved", "replay-saved", "screenshot-saved", "failed"] {
             shared.emit(&said.event().filter(move |(n, _)| *n == name), name, |(_, fields)| fields);
         }
 
@@ -2015,6 +2339,19 @@ impl Reactive for NeoCap {
             keep.push(kept);
         }
 
+        // The pane's slide is one too, moving only from when it is asked
+        // out or away until it is there; then it is told so.
+        let slide = recorder.map(|r| r.slide);
+        let turned = changes(&mut keep, &slide, &any);
+        for (which, lasts) in [(false, pane::HOLD + pane::SLIDE), (true, pane::SLIDE)] {
+            let back = back.clone();
+            let begun = turned.filter(move |s| !s.still() && s.leaving() == which);
+            let kept = after(&mut keep, &begun, Duration::from_secs_f64(lasts)).listen(move |()| back.send(Msg::Slid));
+            keep.push(kept);
+        }
+        let time = io.time.clone();
+        let out = slide.map(move |s| if s.still() { Behavior::constant(s.at(0.0)) } else { time.map(move |t| s.at(t)) }).switch();
+
         // The recording clock: a behavior of time while recording goes on,
         // still while it is paused, redrawn twice a second.
         let time = io.time.clone();
@@ -2023,11 +2360,11 @@ impl Reactive for NeoCap {
         // The time, while the screen flashes: frames are asked for then only.
         let time = io.time.clone();
         let now = flashing.map(move |on| if on { time.map(Some) } else { Behavior::constant(None) }).switch();
-        let shown = env.zip(&now, |env, now| (env, now)).zip(&Behavior::from_sample(Quiet(elapsed.clone())), |(env, now), elapsed| Shown { env, now, elapsed }).zip(&ticks, |s, _| s);
+        let shown = env.zip(&now, |env, now| (env, now)).zip(&Behavior::from_sample(Quiet(elapsed.clone())), |(env, now), elapsed| Shown { env, now, elapsed, out: 1.0 }).zip(&out, |s, out| Shown { out, ..s }).zip(&ticks, |s, _| s);
 
         let mut out = Outputs::new(recorder.map_with(&shown, |r, s| r.window_view(&s)));
         out.title = Behavior::constant("NeoCap".into());
-        out.window = WindowSettings { size: POPUP, min_size: Some(Size::new(240.0, 150.0)), app_id: Some("org.neo.Recorder".into()), ..Default::default() };
+        out.window = WindowSettings { size: POPUP, min_size: Some(Size::new(240.0, 150.0)), app_id: Some("org.neo.Recorder".into()), skip_taskbar: self_pane, ..Default::default() };
         out.window_state = recorder.map(|r| r.window_state());
         // Closing hides it or quits, as `on_close` says.
         out.keep_open = Behavior::constant(true);
@@ -2043,11 +2380,24 @@ impl Reactive for NeoCap {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
-        snapshots(PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| "target/snapshots".into())));
+        let dir = PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| "target/snapshots".into()));
+        snapshots(&dir);
+        pane_snapshots(&dir, args.get(i + 2).map(PathBuf::from));
         return;
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    // A copy started only to show a display its number: see `identify`.
+    if let (Some(number), Some(place)) = (value("--identify").and_then(|n| n.parse().ok()), value("--place").and_then(|p| identify::place(p))) {
+        if let Err(e) = neo::run(identify::Identify::new(number, place)) {
+            eprintln!("neo-recorder: {e}");
+        }
+        return;
+    }
+    let pane = settings::pane();
+    let Some(alone) = one_copy(pane, &args) else { return };
     let mut app = Recorder::new(true);
+    app.pane = pane;
+    app.register_hotkey = alone;
     match value("--mode").map(String::as_str) {
         None => {}
         Some("screen") => app.mode = Mode::Screen,
@@ -2132,7 +2482,13 @@ fn main() {
     }
     app.choices.gif = args.iter().any(|a| a == "--gif");
     app.choices.microphone = args.iter().any(|a| a == "--mic");
-    app.choices.output_sound = args.iter().any(|a| a == "--sound");
+    let file = FileChoices::read(&neo_desktop::config::File::app("neo-recorder"));
+    app.choices.output_sound = args.iter().any(|a| a == "--sound") || file.output_sound.unwrap_or(false);
+    app.choices.replay = file.replay;
+    if pane {
+        app.keys = capture_keys::load();
+        app.displays = capture::displays();
+    }
     app.choices.input = settings::device(Side::Input);
     app.choices.output = settings::device(Side::Output);
     app.stop_after = value("--for").and_then(|s| s.parse::<f32>().ok()).filter(|s| *s > 0.0).map(Duration::from_secs_f32);
@@ -2142,8 +2498,27 @@ fn main() {
     }
 }
 
-fn snapshots(dir: PathBuf) {
-    std::fs::create_dir_all(&dir).expect("create snapshot dir");
+/// With the pane, one NeoCap keeps the tray, the keys and the background
+/// recording. Opened again, that one shows itself and this one is done:
+/// `None`. Asked for something by a script, this one does it beside that
+/// one, without them: `Some(false)`.
+fn one_copy(pane: bool, args: &[String]) -> Option<bool> {
+    let inbox = inbox_file();
+    if !pane || !neo_desktop::notify::answers(&inbox) {
+        return Some(true);
+    }
+    if args.iter().any(|a| a.starts_with("--") && a != "--hidden") {
+        return Some(false);
+    }
+    let shown = args.iter().any(|a| a == "--hidden") || neo_desktop::notify::send_to(&inbox, &neo_desktop::notify::Notification::new(SHOW, ""));
+    // One that is on its way out, having started this one in its place
+    // after an update, is not there a moment later: this one stays then.
+    std::thread::sleep(Duration::from_millis(700));
+    if shown && neo_desktop::notify::answers(&inbox) { None } else { Some(true) }
+}
+
+fn snapshots(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).expect("create snapshot dir");
     let shots: [(&str, Mode, Size, neo_desktop::SchemePref); 4] = [
         ("recorder-screen", Mode::Screen, POPUP, neo_desktop::SchemePref::Light),
         ("recorder-window", Mode::Window, POPUP, neo_desktop::SchemePref::Dark),
@@ -2167,6 +2542,52 @@ fn snapshots(dir: PathBuf) {
     }
 }
 
+
+/// The pane, over a full screen, with the recordings of the folder given in it.
+fn pane_snapshots(dir: &std::path::Path, recordings: Option<PathBuf>) {
+    let screen = Size::new(1920.0, 1080.0);
+    let shots = [("pane", neo_desktop::SchemePref::Dark), ("pane-window", neo_desktop::SchemePref::Light), ("pane-settings", neo_desktop::SchemePref::Dark), ("pane-player", neo_desktop::SchemePref::Dark)];
+    for (name, scheme) in shots {
+        let mut desktop = Desktop::load();
+        desktop.appearance.scheme = scheme;
+        // Where the pane comes to rest, not part way out.
+        desktop.appearance.reduce_motion = true;
+        let mut app = Recorder::new(false);
+        app.pane = true;
+        app.inline = true;
+        app.selected = app.windows.first().map(|w| w.id);
+        // With the background recording on, and two displays to choose between.
+        app.choices.replay = Replaying { minutes: 5, output_sound: true, ..Default::default() };
+        app.displays = vec![(0, (0, 0, 2560, 1440)), (1, (2560, 0, 2560, 1440))];
+        if let Some(recordings) = &recordings {
+            app.dir = recordings.clone();
+        }
+        app.refresh_library();
+        // Looked into here and now.
+        for clip in app.clips.clone() {
+            let look = library::look(&clip.path);
+            app.apply(Msg::Looked(clip.path, clip.bytes, look));
+        }
+        match name {
+            "pane-window" => app.mode = Mode::Window,
+            "pane-settings" => app.page = Page::Settings,
+            _ => {}
+        }
+        let first = app.clips.first().map(|c| c.path.clone());
+        app.muted = true;
+        let mut h = neo::testing::reactive(NeoCap { desktop, recorder: app }, screen).expect("GPU");
+        if let (Some(path), "pane-player") = (first, name) {
+            h.app_mut().send(Msg::Watch(path));
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(25));
+                h.app_mut().send(Msg::PlayerTick);
+            }
+        }
+        let path = dir.join(format!("recorder-{name}.png"));
+        h.save_png(&path, 1.0).expect("write png");
+        println!("wrote {}", path.display());
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -2383,7 +2804,7 @@ mod tests {
         assert_eq!(with(&h, |r| r.choices.clone()), choices.sample());
         assert_eq!(phase(&h), Phase::Idle);
         // The settings file saying otherwise wins, as it does when NeoCap starts.
-        send(&mut h, Msg::FromFile(FileChoices { input: Some("yeti".into()), output: None, autostart: Some(true) }));
+        send(&mut h, Msg::FromFile(FileChoices { input: Some("yeti".into()), autostart: Some(true), ..Default::default() }));
         assert_eq!((choices.sample().input.as_deref(), choices.sample().autostart), (Some("yeti"), true));
         assert!(choices.sample().gif, "and leaves what it does not say alone");
     }
@@ -2609,7 +3030,7 @@ mod tests {
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.write_header().unwrap().write_image_data(&rgba).unwrap();
-        let still = capture::Still { file: file.clone(), width: w, height: h, rgba };
+        let still = capture::Still { file: file.clone(), width: w, height: h, rgba, corner: (0.0, 0.0) };
         std::fs::copy(&file, dir.join("still-again.png")).unwrap();
 
         let mut h = overlaying();
