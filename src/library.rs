@@ -73,6 +73,11 @@ pub fn title(path: &Path, now: NaiveDateTime) -> (String, String) {
 /// Looks inside a recording. `None` where it cannot be read, as while it is
 /// still being written.
 pub fn look(path: &Path) -> Option<Look> {
+    // The system reads its own kinds of movie; a GIF is for ffmpeg.
+    #[cfg(target_os = "macos")]
+    if let Some((picture, seconds)) = crate::media::look(path, THUMB.0, THUMB.1) {
+        return Some(Look { picture, seconds });
+    }
     let out = neo_desktop::command(neo_desktop::fs::tool("ffprobe")).args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(path).output().ok()?;
     let seconds: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
     let (w, h) = THUMB;
@@ -125,6 +130,8 @@ mod tests {
         if !made {
             return;
         }
+        #[cfg(target_os = "macos")]
+        assert!(crate::media::look(&path, THUMB.0, THUMB.1).is_some(), "without ffmpeg");
         let seen = look(&path).expect("a picture of it");
         assert!((seen.seconds - 3.0).abs() < 0.3, "{}", seen.seconds);
         // A square picture has black at its sides, and itself in the middle.

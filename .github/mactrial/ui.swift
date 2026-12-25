@@ -6,6 +6,8 @@ func rect(_ s: NSScreen) -> String { "frame \(s.frame) visible \(s.visibleFrame)
 switch a[1] {
 case "open": key(15, [.maskCommand, .maskShift])
 case "esc": key(53, [])
+case "save": key(1, [.maskCommand, .maskAlternate])
+case "h": key(4, [.maskShift])
 case "type": key(0, [])
 case "click": let p = CGPoint(x: Double(a[2])!, y: Double(a[3])!); mouse(.mouseMoved, p); usleep(250000); mouse(.leftMouseDown, p); mouse(.leftMouseUp, p)
 case "move": mouse(.mouseMoved, CGPoint(x: Double(a[2])!, y: Double(a[3])!))
@@ -15,8 +17,18 @@ case "say":
   var o = "front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")"
   for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]] where (w["kCGWindowOwnerPID"] as! Int32) == pid { let b = w["kCGWindowBounds"] as! [String: Any]; o += " [\(w["kCGWindowName"] ?? "") \(b["X"]!),\(b["Y"]!) \(b["Width"]!)x\(b["Height"]!) level \(w["kCGWindowLayer"]!)]" }
   print(o)
-case "burst": // dir name ms: how wide the pane is, over time, by where its window's picture is
-  let t0 = Date(); var n = 0
-  while Date().timeIntervalSince(t0) * 1000 < Double(a[4])! { let ms = Int(Date().timeIntervalSince(t0) * 1000); let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", String(format: "%@/%@-%04dms.png", a[2], a[3], ms)]; try! p.run(); if n % 1 == 0 { p.waitUntilExit() }; n += 1 }
-  print("\(a[3]): \(n) pictures")
+case "slide": // ms y: how far out the pane is, many times a second
+  typealias Grab = @convention(c) (CGDirectDisplayID, CGRect) -> Unmanaged<CGImage>?
+  let grab = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGDisplayCreateImageForRect"), to: Grab.self)
+  let y = Double(a[3])!; let t0 = Date(); var last = -1, n = 0, o = ""
+  while Date().timeIntervalSince(t0) * 1000 < Double(a[2])! {
+    let ms = Int(Date().timeIntervalSince(t0) * 1000)
+    guard let im = grab(CGMainDisplayID(), CGRect(x: 0, y: y, width: 440, height: 1))?.takeRetainedValue(), let d = im.dataProvider?.data, let b = CFDataGetBytePtr(d) else { o = "no picture"; break }
+    let step = im.bitsPerPixel / 8, per = max(1, im.width / 440); var w = 0
+    while w < 440 && b[w * per * step] > 200 { w += 1 }
+    n += 1; if w != last { o += "\(ms)ms:\(w) "; last = w }
+  }
+  print(o, "(\(n) looks)")
+case "full": // the front window goes full screen
+  key(3, [.maskCommand, .maskControl])
 default: break }

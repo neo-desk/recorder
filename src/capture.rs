@@ -90,6 +90,15 @@ pub struct Saved {
 /// The file extension the platform's recorder writes.
 pub const EXTENSION: &str = if cfg!(target_os = "macos") { "mov" } else { "mp4" };
 
+/// How ffmpeg is come by, for whoever has none.
+const INSTALL_FFMPEG: &str = if cfg!(windows) {
+    "Install it, for example with `winget install ffmpeg`."
+} else if cfg!(target_os = "macos") {
+    "Install it, for example with `brew install ffmpeg`."
+} else {
+    "Install it with your package manager."
+};
+
 fn spawn(mut cmd: Command, what: &str, install: &str) -> Result<Child, String> {
     let child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { format!("Recording here needs {what}. {install}") } else { format!("Could not start {what}: {e}") }
@@ -593,7 +602,7 @@ impl Replay {
             // One piece more than is kept, and the one being written.
             let pieces = minutes.max(1) * 60 / PIECE + 2;
             cmd.args(["-f", "segment", "-segment_time", &PIECE.to_string(), "-segment_wrap", &pieces.to_string(), "-segment_format", "mpegts", "-reset_timestamps", "1", "-flush_packets", "1"]).arg(dir.join("piece-%04d.ts"));
-            let mut child = spawn(cmd, "ffmpeg", "It is what Neo records with; `cargo xtask deps` installs it.")?;
+            let mut child = spawn(cmd, "ffmpeg", INSTALL_FFMPEG)?;
             std::thread::sleep(Duration::from_millis(250));
             if let Ok(Some(status)) = child.try_wait() {
                 return Err(format!("The background recording stopped as soon as it started ({status}). {}", permission_hint()));

@@ -113,3 +113,36 @@ int neo_media_frames(const char *path, double fps, int max_width, neo_frame_fn o
         return status;
     }
 }
+
+// Looks inside the movie at `path`: how long it is, and a picture from up to
+// a second in, whole in the middle of `width` by `height` RGBA pixels with
+// black around it. Returns 0 on success.
+int neo_media_look(const char *path, int width, int height, uint8_t *rgba, double *seconds) {
+    @autoreleasepool {
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:nil];
+        *seconds = CMTimeGetSeconds(asset.duration);
+        if (!(*seconds > 0)) {
+            return 1;
+        }
+        AVAssetImageGenerator *generator = [[AVAssetImageGenerator alloc] initWithAsset:asset];
+        generator.appliesPreferredTrackTransform = YES;
+        generator.maximumSize = CGSizeMake(width, height);
+        // Past whatever was on the screen as recording began.
+        CGImageRef image = [generator copyCGImageAtTime:CMTimeMakeWithSeconds(MIN(*seconds / 2, 1), 600) actualTime:NULL error:NULL];
+        if (image == NULL) {
+            return 1;
+        }
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef bitmap = CGBitmapContextCreate(rgba, (size_t)width, (size_t)height, 8, (size_t)width * 4, space, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if (bitmap != NULL) {
+            CGContextSetRGBFillColor(bitmap, 0, 0, 0, 1);
+            CGContextFillRect(bitmap, CGRectMake(0, 0, width, height));
+            double w = CGImageGetWidth(image), h = CGImageGetHeight(image), by = MIN(width / w, height / h);
+            CGContextDrawImage(bitmap, CGRectMake((width - w * by) / 2, (height - h * by) / 2, w * by, h * by), image);
+            CGContextRelease(bitmap);
+        }
+        CGImageRelease(image);
+        return bitmap == NULL;
+    }
+}

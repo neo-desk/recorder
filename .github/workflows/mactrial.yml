@@ -13,7 +13,9 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with: { key: mactrial }
-      - run: cargo test --locked 2>&1 | tail -30
+      - run: brew install ffmpeg >/dev/null 2>&1; which ffmpeg
+      - run: cargo test --locked 2>&1 | tail -30; exit ${PIPESTATUS[0]}
+        shell: bash
       - run: cargo build --release --locked
       - run: swiftc -O .github/mactrial/ui.swift -o /tmp/ui
       - run: bash .github/mactrial/drive.sh 2>&1 | tee /tmp/drive.txt

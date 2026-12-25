@@ -9,6 +9,7 @@ use neo_desktop::Desktop;
 use neo_desktop::capture_keys::{Action, Combo};
 
 use crate::capture::{Saved, Target};
+use crate::displays::Place;
 use crate::pane::{self, Page, SKIP, SLIDE, Slide};
 use crate::tray::TrayAction;
 use crate::{BAR, FRAME, Intent, Mode, Msg, NeoCap, Phase, Recorder, hotkeys, settings};
@@ -66,9 +67,9 @@ fn on_key(h: &H, k: &KeyEvent) -> Option<Msg> {
 }
 
 #[test]
-fn a_pane_is_what_windows_has_unless_the_settings_say_otherwise() {
-    assert_eq!(settings::look(None), cfg!(windows));
-    assert_eq!(settings::look(Some("curtains")), cfg!(windows), "what is not understood changes nothing");
+fn a_pane_is_what_every_system_has_unless_the_settings_say_otherwise() {
+    assert!(settings::look(None));
+    assert!(settings::look(Some("curtains")), "what is not understood changes nothing");
     assert!(settings::look(Some("pane")) && !settings::look(Some("window")));
 }
 
@@ -102,9 +103,13 @@ fn it_covers_the_display_the_pointer_is_on() {
     let mut h = running(paned());
     send(&mut h, Msg::Geometry(WindowGeometry { frame: Rect::ZERO, screen: Rect::new(0.0, 0.0, 1280.0, 720.0), scale: 1.5 }));
     // A second display to the left of the first, in the system's pixels.
-    change(&h, |r| r.place = Some(Rect::new(-1920.0, 0.0, 1920.0, 1080.0)));
+    change(&h, |r| r.place = Some(Place::Pixels(Rect::new(-1920.0, 0.0, 1920.0, 1080.0))));
     let s = state(&h);
     assert_eq!((s.position, s.size), (Some(Point::new(-1280.0, 0.0)), Some(Size::new(1280.0, 720.0))));
+    // macOS counts in points, whatever the display's scale.
+    change(&h, |r| r.place = Some(Place::Points(Rect::new(-1440.0, 0.0, 1440.0, 900.0))));
+    let s = state(&h);
+    assert_eq!((s.position, s.size), (Some(Point::new(-1440.0, 0.0)), Some(Size::new(1440.0, 900.0))));
 }
 
 #[test]

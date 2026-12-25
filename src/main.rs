@@ -43,6 +43,7 @@
 
 mod audio;
 mod capture;
+mod displays;
 mod hotkeys;
 mod identify;
 mod library;
@@ -202,7 +203,9 @@ struct Recorder {
     /// How far out it is.
     slide: Slide,
     /// The display it comes out on, in physical pixels.
-    place: Option<Rect>,
+    place: Option<displays::Place>,
+    /// Whether any window of NeoCap's was in sight when last looked.
+    seen: bool,
     page: Page,
     /// The window has the keyboard.
     has_focus: bool,
@@ -504,17 +507,17 @@ mod settings {
         let _ = file.save();
     }
 
-    /// Whether NeoCap is a pane that slides in over the screen, or a window:
-    /// `look`, if it says either, and else what is usual on this system.
+    /// Whether NeoCap is a pane that slides in over the screen, as it is
+    /// unless `look` says `window` or no window can be placed here.
     pub fn pane() -> bool {
-        look(File::app("neo-recorder").text(&["look"]))
+        crate::displays::can_place() && look(File::app("neo-recorder").text(&["look"]))
     }
 
     pub fn look(said: Option<&str>) -> bool {
         match said {
             Some("pane") => true,
             Some("window") => false,
-            _ => cfg!(windows),
+            _ => true,
         }
     }
 
@@ -578,6 +581,7 @@ impl Recorder {
             up: false,
             slide: Slide::OUT,
             place: None,
+            seen: false,
             page: Page::Main,
             has_focus: false,
             quiet_until: None,
@@ -809,9 +813,9 @@ impl Recorder {
         // NeoCap's own overlay needs to know how big the screen is.
         // Over the display the pointer is on, which NeoCap may not have been on last.
         if self.pane && self.proxy.is_some() && self.own_overlay && self.screen != Rect::ZERO
-            && let Some(display) = pane::display_under_pointer()
+            && let Some(display) = displays::under_pointer()
         {
-            self.screen = pane::logical(display, self.scale);
+            self.screen = display.logical(self.scale);
         }
         self.overlay = self.own_overlay && self.screen != Rect::ZERO;
         self.overlay_at = None;
@@ -1167,7 +1171,7 @@ impl Recorder {
                     self.subject = match &target {
                         Target::Screen => None,
                         // Windows tells a window's place in the screen's own pixels.
-                        Target::Window(w) if cfg!(windows) => Some(pane::logical(w.frame, self.scale)),
+                        Target::Window(w) if cfg!(windows) => Some(displays::logical(w.frame, self.scale)),
                         Target::Window(w) => Some(w.frame),
                         Target::Area(r) => Some(*r),
                     };
@@ -2364,7 +2368,7 @@ impl Reactive for NeoCap {
 
         let mut out = Outputs::new(recorder.map_with(&shown, |r, s| r.window_view(&s)));
         out.title = Behavior::constant("NeoCap".into());
-        out.window = WindowSettings { size: POPUP, min_size: Some(Size::new(240.0, 150.0)), app_id: Some("org.neo.Recorder".into()), skip_taskbar: self_pane, ..Default::default() };
+        out.window = WindowSettings { size: POPUP, min_size: Some(Size::new(240.0, 150.0)), app_id: Some("org.neo.Recorder".into()), skip_taskbar: self_pane, placed: self_pane, ..Default::default() };
         out.window_state = recorder.map(|r| r.window_state());
         // Closing hides it or quits, as `on_close` says.
         out.keep_open = Behavior::constant(true);
