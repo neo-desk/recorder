@@ -1,0 +1,33 @@
+15.8.3
+frame (0.0, 0.0, 1024.0, 768.0) visible (0.0, 62.0, 1024.0, 681.0) scale 1.0
+trusted to post events: true to record: true
+/opt/homebrew/bin/ffmpeg
+70-opened-as-it-starts: front=NeoCap [NeoCap 0,0 1024x768 level 25] [Item-0 767,0 38x24 level 25] recordings=2
+cpu   1.4   0:00.68
+cpu   3.1   0:00.77
+and shut: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+out 1: 0ms:0 290ms:69 305ms:440 323ms:226 342ms:282 351ms:326 376ms:360 393ms:1 411ms:401 419ms:29 442ms:417 459ms:36 473ms:420  (156 looks)
+back 1: 0ms:420 199ms:419 215ms:386 233ms:288 250ms:215 267ms:440 282ms:107 302ms:69 318ms:42 333ms:23 349ms:11 366ms:4 381ms:1 402ms:0  (128 looks)
+after escape 1: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+out 2: 0ms:0 343ms:71 362ms:440 375ms:225 392ms:333 419ms:360 443ms:383 461ms:400 479ms:411 490ms:417 507ms:82 526ms:420  (168 looks)
+back 2: 0ms:420 285ms:418 299ms:327 318ms:243 359ms:440 387ms:53 401ms:16 431ms:5 446ms:2 466ms:0  (100 looks)
+after escape 2: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+out 3: 0ms:0 321ms:67 354ms:440 362ms:284 382ms:326 403ms:359 420ms:383 430ms:401 450ms:411 470ms:417 478ms:36 495ms:420  (128 looks)
+back 3: 0ms:420 212ms:419 221ms:396 239ms:8 260ms:260 275ms:440 306ms:107 321ms:58 343ms:34 359ms:18 375ms:8 390ms:2 409ms:0  (115 looks)
+after escape 3: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+10-typed-after: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+clicked beside: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+shortcut again: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+30-player: front=NeoCap [NeoCap 0,0 1024x768 level 25] [Item-0 767,0 38x24 level 25] recordings=2
+escape: player: front=NeoCap [NeoCap 0,0 1024x768 level 25] [Item-0 767,0 38x24 level 25] recordings=2
+escape: pane: front=TextEdit [Item-0 767,0 38x24 level 25] recordings=2
+50-recording: front=NeoCap [NeoCap 362,612 300x60 level 25] [Item-0 767,0 38x24 level 25] recordings=2
+51-stopped: front=NeoCap [NeoCap 0,0 1024x768 level 25] [Item-0 767,0 38x24 level 25] recordings=3
+Neo Recording 2026-12-23 at 08.05.00.mp4
+Neo Recording 2026-12-24 at 19.17.00.mp4
+Neo Recording 2026-12-25 at 23.54.24.mov
+60-full-screen-app: front=TextEdit recordings=3
+61-over-it: front=NeoCap [NeoCap 0,0 1024x768 level 25] recordings=3
+62-back: front=TextEdit recordings=3
+.github/mactrial/drive.sh: line 24:  3388 Terminated: 15          $N --dir "$R" --include-bar 2> shots/err.txt
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
