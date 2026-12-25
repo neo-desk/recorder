@@ -28,7 +28,7 @@ jobs:
         run: cargo build --locked
       - shell: bash
         run: ffmpeg -version | head -1 || choco install -y --no-progress ffmpeg | tail -3
-      - shell: pwsh
+      - shell: powershell
         run: ./.github/wintest/drive.ps1 2>&1 | Tee-Object -FilePath $env:RUNNER_TEMP/drive.txt
       - if: always()
         shell: bash
