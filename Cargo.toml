@@ -59,11 +59,11 @@ repository = "https://github.com/neo-desk/recorder"
 # once the toolkit has one).
 # To work on both side by side, see `.cargo/local.toml.example`.
 [workspace.dependencies]
-neo = { git = "https://github.com/neo-desk/toolkit", rev = "9ccea8aeca0fde4e3036b1a68e9617be954b1632" }
-neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "9ccea8aeca0fde4e3036b1a68e9617be954b1632" }
-neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "9ccea8aeca0fde4e3036b1a68e9617be954b1632" }
-neo-video = { git = "https://github.com/neo-desk/toolkit", rev = "9ccea8aeca0fde4e3036b1a68e9617be954b1632" }
-neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "9ccea8aeca0fde4e3036b1a68e9617be954b1632" }
-neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "9ccea8aeca0fde4e3036b1a68e9617be954b1632" }
-armature-render = { git = "https://github.com/mcdearman/armature", rev = "7aecf78686f2b2c7fba5034d272a5e56157296b9" }
-armature = { git = "https://github.com/mcdearman/armature", rev = "7aecf78686f2b2c7fba5034d272a5e56157296b9" }
+neo = { git = "https://github.com/neo-desk/toolkit", rev = "621cd95d14d2ab4920fb12cab5c0c402026ec457" }
+neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "621cd95d14d2ab4920fb12cab5c0c402026ec457" }
+neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "621cd95d14d2ab4920fb12cab5c0c402026ec457" }
+neo-video = { git = "https://github.com/neo-desk/toolkit", rev = "621cd95d14d2ab4920fb12cab5c0c402026ec457" }
+neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "621cd95d14d2ab4920fb12cab5c0c402026ec457" }
+neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "621cd95d14d2ab4920fb12cab5c0c402026ec457" }
+armature-render = { git = "https://github.com/mcdearman/armature", rev = "59c3e30965ff6a1cbb0a6c86bf55aecf7c32f2da" }
+armature = { git = "https://github.com/mcdearman/armature", rev = "59c3e30965ff6a1cbb0a6c86bf55aecf7c32f2da" }

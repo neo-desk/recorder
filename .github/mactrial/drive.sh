@@ -23,4 +23,7 @@ kill $A; sleep 1
 printf 'launch-at-startup = false\nbackground-recording-minutes = 1\n' > $NEO_CONFIG_DIR/apps/neo-recorder.toml
 target/release/neo-recorder --dir "$R" --hidden --include-bar 2>shots/err2.txt & A=$!
 sleep 16; ls -la $TMPDIR/neo-cap-replay-*/ | tail -4; $U save; sleep 4; ls -la "$R"; for f in "$R"/Neo\ Replay*; do ffprobe -v error -show_entries stream=codec_name,width,height:format=duration -of compact "$f"; done
+kill $A; sleep 2; $U move 700 400
+target/release/neo-recorder --dir "$R" --include-bar 2>>shots/err2.txt & A=$!
+sleep 4; shot 70-opened-as-it-starts; say 'started without --hidden'; $U esc; sleep 1; shot 71-shut
 kill $A; sleep 1; cat shots/err.txt shots/err2.txt; exit 0
