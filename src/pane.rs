@@ -28,6 +28,13 @@ const DIM: f32 = 0.45;
 /// How far the arrow keys skip in the player, in seconds.
 pub const SKIP: f64 = 5.0;
 
+/// Part of the desktop in the units windows are placed in, from the
+/// screen's own pixels.
+pub fn logical(r: Rect, scale: f32) -> Rect {
+    let by = scale.max(1.0);
+    Rect::new(r.x / by, r.y / by, r.w / by, r.h / by)
+}
+
 /// How long the pane takes to slide in or out, in seconds.
 pub const SLIDE: Time = 0.2;
 /// How long the pane is held off the screen first, while its window is put

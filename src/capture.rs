@@ -91,9 +91,38 @@ pub struct Saved {
 pub const EXTENSION: &str = if cfg!(target_os = "macos") { "mov" } else { "mp4" };
 
 fn spawn(mut cmd: Command, what: &str, install: &str) -> Result<Child, String> {
-    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
+    let child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { format!("Recording here needs {what}. {install}") } else { format!("Could not start {what}: {e}") }
-    })
+    })?;
+    #[cfg(windows)]
+    end_with_us(&child);
+    Ok(child)
+}
+
+/// Has Windows end a recorder should NeoCap end without telling it to, by
+/// crashing or being ended by force: it would go on recording for ever.
+#[cfg(windows)]
+fn end_with_us(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
+    // One job for every recorder, open for as long as NeoCap runs: Windows
+    // closes it when NeoCap ends, however it ends, and them with it.
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: the job is made here and never closed; `limits` is a plain
+    // structure, all zeros but for what is set, and lives through the call.
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if !job.is_null() {
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        }
+        job as usize
+    });
+    if job != 0 {
+        // SAFETY: both handles are open: the job's for good, the child's for as long as `child`.
+        unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) };
+    }
 }
 
 /// H.264 needs even dimensions, and recorders want whole pixels.
@@ -316,21 +345,34 @@ const SMOOTH: u32 = 60;
 /// frames of the real screen: every one is built into ffmpeg whatever
 /// card is fitted, so there is no telling but by trying. `None` if the
 /// screen cannot be taken from the card at all (over a remote desktop,
-/// say), and then it is recorded the old way. Tried once and remembered;
-/// the first asking takes a second or two, so [`warm`] asks early.
+/// say), and then it is recorded the old way. One that works is
+/// remembered. That none does is remembered only until [`warm`] asks
+/// again, since a locked screen or a remote desktop does not last. The
+/// first asking takes a second or two, so `warm` asks early.
 #[cfg(windows)]
-static FOUND: std::sync::OnceLock<Option<Encoder>> = std::sync::OnceLock::new();
+static FOUND: std::sync::Mutex<Option<Option<Encoder>>> = std::sync::Mutex::new(None);
 
 #[cfg(windows)]
 pub fn encoder() -> Option<Encoder> {
-    *FOUND.get_or_init(|| {
-        Encoder::ALL.into_iter().find(|encoder| {
-            let grab = format!("ddagrab=framerate=30{}", encoder.handed_over());
-            let mut cmd = ffmpeg();
-            cmd.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &grab, "-frames:v", "3"]).args(encoder.arguments()).args(["-f", "null", "-"]);
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-        })
-    })
+    find_encoder(false)
+}
+
+#[cfg(windows)]
+fn find_encoder(again: bool) -> Option<Encoder> {
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    match *found {
+        Some(known) if known.is_some() || !again => known,
+        _ => {
+            let works = Encoder::ALL.into_iter().find(|encoder| {
+                let grab = format!("ddagrab=framerate=30{}", encoder.handed_over());
+                let mut cmd = ffmpeg();
+                cmd.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &grab, "-frames:v", "3"]).args(encoder.arguments()).args(["-f", "null", "-"]);
+                cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+            });
+            *found = Some(works);
+            works
+        }
+    }
 }
 
 /// Finds out which encoder works, on a thread of its own, so that the
@@ -338,7 +380,7 @@ pub fn encoder() -> Option<Encoder> {
 pub fn warm() {
     #[cfg(windows)]
     std::thread::spawn(|| {
-        let _ = encoder();
+        let _ = find_encoder(true);
     });
 }
 
@@ -348,7 +390,7 @@ pub fn warm() {
 pub fn how_recorded() -> Option<String> {
     #[cfg(windows)]
     {
-        return Some(match *FOUND.get()? {
+        return Some(match (*FOUND.try_lock().ok()?)? {
             Some(Encoder::Software) => format!("Recorded by the processor, {SMOOTH} frames a second: no graphics card's encoder was found."),
             Some(encoder) => format!("Recorded by {}, {SMOOTH} frames a second.", encoder.name()),
             None => "Recorded by the processor: the screen could not be taken from the graphics card.".into(),
@@ -386,8 +428,11 @@ fn taken_in_the_background(display: u32) -> Result<(Vec<String>, Vec<String>), S
     let mut encode: Vec<String> = encoder.arguments().iter().map(|a| (*a).to_owned()).collect();
     // Kept within bounds, since it is never looked at unless saved: at
     // most some 225 MB a minute.
-    if encoder == Encoder::Nvidia {
-        encode.extend(["-cq", "24", "-maxrate", "30M", "-bufsize", "60M"].map(str::to_owned));
+    match encoder {
+        Encoder::Nvidia => encode.extend(["-cq", "24", "-maxrate", "30M", "-bufsize", "60M"].map(str::to_owned)),
+        Encoder::Software => encode.extend(["-maxrate", "30M", "-bufsize", "60M"].map(str::to_owned)),
+        // Held to a quality alone, which these are not reliably held to a rate as well as.
+        Encoder::Amd | Encoder::Intel | Encoder::System => {}
     }
     Ok((["-f", "lavfi", "-i", grab.as_str()].map(str::to_owned).to_vec(), encode))
 }
@@ -423,11 +468,44 @@ pub struct Replay {
     began: Instant,
 }
 
+/// The folder one display's pieces are in. It goes, and they with it, when
+/// the last thing using it lets go: the recorder, or a save still reading.
+#[derive(Debug)]
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One display's last minutes, ready to be saved, and there until this is
+/// let go of, whatever becomes of the recording meanwhile.
+pub struct Ready {
+    pub display: u32,
+    /// Oldest first, the one being written among them.
+    pieces: Vec<PathBuf>,
+    /// About how long they are together.
+    about: Duration,
+    sounds: Vec<crate::sound::Source>,
+    _folder: std::sync::Arc<Folder>,
+}
+
+/// A background recording on its way from the thread that began it.
+#[derive(Clone)]
+pub struct Begun(pub std::sync::Arc<std::sync::Mutex<Option<Result<Replay, String>>>>);
+
+impl std::fmt::Debug for Begun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Begun")
+    }
+}
+
 /// One display's background recording.
 struct Kept {
     display: u32,
     child: Option<Child>,
-    dir: PathBuf,
+    folder: std::sync::Arc<Folder>,
     /// The sounds it records, in the order of their tracks.
     sounds: Vec<crate::sound::Source>,
     /// The sounds being handed to it, where NeoCap takes them itself.
@@ -448,7 +526,7 @@ const STALLED: Duration = Duration::from_secs(PIECE as u64 * 5);
 /// ended by force, or whose recorder was, cannot tidy up after itself, and
 /// a recording stuck on one piece leaves gigabytes. Only one NeoCap runs at
 /// a time, so every folder but this run's own is left over.
-fn sweep_ended(temp: &Path) {
+pub fn sweep_ended(temp: &Path) {
     let ours = format!("neo-cap-replay-{}-", std::process::id());
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -465,7 +543,9 @@ fn pieces_in(dir: &Path) -> Vec<(std::time::SystemTime, PathBuf)> {
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let meta = e.metadata().ok()?;
+            // Asked of the file, not the folder: Windows brings a folder's
+            // account of a file up to date only when the file is closed.
+            let meta = std::fs::metadata(e.path()).ok()?;
             (meta.len() > 0 && e.path().extension().is_some_and(|x| x == "ts")).then_some((meta.modified().ok()?, e.path()))
         })
         .collect();
@@ -476,7 +556,7 @@ fn pieces_in(dir: &Path) -> Vec<(std::time::SystemTime, PathBuf)> {
 impl Kept {
     /// Whether the same piece has been the one written for too long.
     fn stalled(&mut self, now: Instant) -> bool {
-        let newest = pieces_in(&self.dir).pop().map(|(_, p)| p);
+        let newest = pieces_in(&self.folder.0).pop().map(|(_, p)| p);
         match &self.newest {
             Some((piece, since)) if newest.as_ref() == Some(piece) => now.duration_since(*since) > STALLED,
             _ => {
@@ -505,6 +585,7 @@ impl Replay {
             let dir = std::env::temp_dir().join(format!("neo-cap-replay-{}-{start}-{display}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make room for the background recording: {e}"))?;
+            let folder = std::sync::Arc::new(Folder(dir.clone()));
             let mut cmd = ffmpeg();
             cmd.args(["-y", "-loglevel", "error"]).args(input);
             let (sounds, feeds) = add_sound(&mut cmd, options);
@@ -515,10 +596,9 @@ impl Replay {
             let mut child = spawn(cmd, "ffmpeg", "It is what Neo records with; `cargo xtask deps` installs it.")?;
             std::thread::sleep(Duration::from_millis(250));
             if let Ok(Some(status)) = child.try_wait() {
-                let _ = std::fs::remove_dir_all(&dir);
                 return Err(format!("The background recording stopped as soon as it started ({status}). {}", permission_hint()));
             }
-            each.push(Kept { display, child: Some(child), dir, sounds, _sound: feeds, newest: None });
+            each.push(Kept { display, child: Some(child), folder, sounds, _sound: feeds, newest: None });
         }
         Ok(Self { each, minutes, began: Instant::now() })
     }
@@ -532,22 +612,33 @@ impl Replay {
         self.each.iter_mut().all(|k| k.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) && !k.stalled(now))
     }
 
-    /// For each display being kept: its number, the pieces that hold its
-    /// last minutes, oldest first, the one being written among them; about
-    /// how long they are together; and the sounds they hold.
-    pub fn pieces(&self) -> Vec<(u32, Vec<PathBuf>, Duration, Vec<crate::sound::Source>)> {
+    /// The last minutes of each display being kept.
+    pub fn pieces(&self) -> Vec<Ready> {
         self.each
             .iter()
             .map(|k| {
-                let found = pieces_in(&k.dir);
+                let found = pieces_in(&k.folder.0);
                 // The oldest of a full round is about to be written over.
                 let kept = (self.minutes.max(1) * 60 / PIECE + 1) as usize;
                 let from = found.len().saturating_sub(kept);
                 let pieces: Vec<PathBuf> = found.into_iter().skip(from).map(|(_, p)| p).collect();
                 let about = self.began.elapsed().min(Duration::from_secs(pieces.len() as u64 * PIECE as u64));
-                (k.display, pieces, about, k.sounds.clone())
+                Ready { display: k.display, pieces, about, sounds: k.sounds.clone(), _folder: k.folder.clone() }
             })
             .collect()
+    }
+}
+
+impl Replay {
+    /// Ends it and waits until it has ended and its pieces are gone, which
+    /// dropping it leaves to a thread: that thread would not outlive NeoCap.
+    pub fn end(mut self) {
+        for child in self.each.iter_mut().filter_map(|k| k.child.as_mut()) {
+            interrupt(child);
+        }
+        for child in self.each.iter_mut().filter_map(|k| k.child.take()) {
+            wait(child);
+        }
     }
 }
 
@@ -556,28 +647,36 @@ impl Drop for Kept {
         // Told to finish, and waited for and tidied up behind the window.
         if let Some(mut child) = self.child.take() {
             interrupt(&mut child);
-            let dir = self.dir.clone();
+            let folder = self.folder.clone();
             std::thread::spawn(move || {
                 wait(child);
-                let _ = std::fs::remove_dir_all(dir);
+                drop(folder);
             });
         }
     }
 }
+
 /// Saves what [`Replay::pieces`] gave as one movie at `to`, without
 /// encoding anything again. Takes a moment, so call it off the main thread.
-pub fn save_replay(pieces: &[PathBuf], about: Duration, sounds: &[crate::sound::Source], to: &Path) -> Result<Saved, String> {
-    if pieces.is_empty() {
+pub fn save_replay(ready: &Ready, to: &Path) -> Result<Saved, String> {
+    if ready.pieces.is_empty() {
         return Err("Nothing has been recorded in the background yet.".into());
     }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     }
-    crate::media::join(pieces, &crate::sound::track_names(sounds), to).map_err(|e| format!("Could not save the background recording: {e}"))?;
-    match std::fs::metadata(to) {
-        Ok(m) if m.len() > 0 => Ok(Saved { path: to.to_path_buf(), bytes: m.len(), length: about.max(Duration::from_secs(1)) }),
-        _ => Err("The background recording was not saved.".into()),
+    let joined = crate::media::join(&ready.pieces, &crate::sound::track_names(&ready.sounds), to).map_err(|e| format!("Could not save the background recording: {e}")).and_then(|()| {
+        // ffmpeg leaves out a piece it cannot read, and calls that success.
+        match std::fs::metadata(to) {
+            Ok(m) if m.len() > 0 && ready.pieces.iter().all(|p| p.exists()) => Ok(Saved { path: to.to_path_buf(), bytes: m.len(), length: ready.about.max(Duration::from_secs(1)) }),
+            _ => Err("The background recording could not be saved whole.".into()),
+        }
+    });
+    if joined.is_err() {
+        // Not left among the recordings as if it were one.
+        let _ = std::fs::remove_file(to);
     }
+    joined
 }
 
 /// The displays as the graphics card numbers them, each with where it is
@@ -633,7 +732,8 @@ fn placed(displays: &[(u32, (i32, i32, i32, i32))], rect: Option<(i32, i32, i32,
 fn command(target: &Target, options: &Options, path: &Path) -> Result<Started, String> {
     let rect = match target {
         Target::Screen => None,
-        Target::Window(w) => Some(physical(w.frame, options.scale)),
+        // Told in the screen's own pixels already.
+        Target::Window(w) => Some(physical(w.frame, 1.0)),
         Target::Area(r) => Some(physical(*r, options.scale)),
     };
     // From the graphics card, and encoded by it, where that works.
@@ -881,7 +981,7 @@ fn screenshot_command(target: &Target, options: Options, path: &Path) -> Command
     cmd.args(["-y", "-loglevel", "error", "-f", "gdigrab"]);
     let rect = match target {
         Target::Screen => None,
-        Target::Window(w) => Some(physical(w.frame, options.scale)),
+        Target::Window(w) => Some(physical(w.frame, 1.0)),
         Target::Area(r) => Some(physical(*r, options.scale)),
     };
     if let Some((x, y, w, h)) = rect {
@@ -1317,7 +1417,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("neo-cap-stall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut kept = Kept { display: 0, child: None, dir: dir.clone(), sounds: vec![], _sound: vec![], newest: None };
+        let mut kept = Kept { display: 0, child: None, folder: std::sync::Arc::new(Folder(dir.clone())), sounds: vec![], _sound: vec![], newest: None };
         let t = Instant::now();
         assert!(!kept.stalled(t), "nothing written yet is not stuck");
         std::fs::write(dir.join("piece-0000.ts"), "a").unwrap();
@@ -1330,7 +1430,51 @@ mod tests {
         assert!(!kept.stalled(t + STALLED * 3));
         // The same one written for longer than a piece ever takes.
         assert!(kept.stalled(t + STALLED * 3 + Duration::from_secs(1)));
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(kept);
+        assert!(!dir.exists(), "its pieces go when it does");
+    }
+
+    /// Pieces as ffmpeg writes them, `count` of them a second long each, in a
+    /// folder of their own; `None` without an ffmpeg to write them.
+    fn pieces(name: &str, count: u32) -> Option<(PathBuf, Kept)> {
+        let dir = std::env::temp_dir().join(format!("neo-cap-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 0..count {
+            let made = ffmpeg().args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:d=1", "-c:v", "mpeg2video"]).arg(dir.join(format!("piece-{n:04}.ts"))).status();
+            if !made.is_ok_and(|s| s.success()) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return None;
+            }
+        }
+        let folder = std::sync::Arc::new(Folder(dir.clone()));
+        Some((dir, Kept { display: 0, child: None, folder, sounds: vec![], _sound: vec![], newest: None }))
+    }
+
+    #[test]
+    fn a_replay_being_saved_keeps_its_pieces_though_the_recording_ends() {
+        let Some((dir, kept)) = pieces("saving", 3) else { return };
+        let replay = Replay { each: vec![kept], minutes: 1, began: Instant::now() };
+        let ready = replay.pieces().pop().unwrap();
+        // Turned off, or begun again otherwise, before the save has read them.
+        drop(replay);
+        let out = std::env::temp_dir().join(format!("neo-cap-saved-{}.mp4", std::process::id()));
+        let saved = save_replay(&ready, &out).expect("all of it is still there");
+        assert!(saved.bytes > 0);
+        std::fs::remove_file(&out).unwrap();
+        drop(ready);
+        assert!(!dir.exists(), "and then they go");
+    }
+
+    #[test]
+    fn a_replay_with_a_piece_missing_is_not_said_to_be_saved() {
+        let Some((dir, kept)) = pieces("missing", 3) else { return };
+        let ready = Replay { each: vec![kept], minutes: 1, began: Instant::now() }.pieces().pop().unwrap();
+        std::fs::remove_file(dir.join("piece-0002.ts")).unwrap();
+        let out = std::env::temp_dir().join(format!("neo-cap-part-{}.mp4", std::process::id()));
+        std::fs::write(&out, "").unwrap();
+        assert!(save_replay(&ready, &out).is_err());
+        assert!(!out.exists(), "nor left among the recordings");
     }
 
     #[test]
@@ -1490,10 +1634,10 @@ mod tests {
         let mut replay = Replay::start(1, &all, None, &sounds).unwrap();
         std::thread::sleep(Duration::from_secs(seconds));
         assert!(replay.running(), "still going after {seconds} s");
-        for (display, pieces, about, sounds) in replay.pieces() {
+        for ready in replay.pieces() {
             let began = Instant::now();
-            let saved = save_replay(&pieces, about, &sounds, &out.with_file_name(format!("replay-{display}.mp4"))).unwrap();
-            println!("display {display}: {} pieces, about {:.0?}; saved {} KB in {:.0?}", pieces.len(), about, saved.bytes / 1024, began.elapsed());
+            let saved = save_replay(&ready, &out.with_file_name(format!("replay-{}.mp4", ready.display))).unwrap();
+            println!("display {}: {} pieces, about {:.0?}; saved {} KB in {:.0?}", ready.display, ready.pieces.len(), ready.about, saved.bytes / 1024, began.elapsed());
         }
         drop(replay);
         // And an ordinary recording, by the same road.
