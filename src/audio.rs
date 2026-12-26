@@ -9,10 +9,20 @@
 /// Whether this platform can list devices and record from the one chosen.
 pub const CHOOSE: bool = cfg!(all(unix, not(target_os = "macos")));
 
-/// Whether this platform can record what the computer is playing. Not on
-/// macOS yet: the system gives it only through ScreenCaptureKit, which
-/// NeoCap does not use.
-pub const OUTPUT: bool = cfg!(not(target_os = "macos"));
+/// Why what the computer is playing cannot be recorded here, where it
+/// cannot: macOS hands it over only from version 13 on. Said beside the
+/// switch, which is there all the same, so that nobody has to wonder.
+pub fn output_refused() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    return refused_by_macos(crate::mac_record::macos());
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn refused_by_macos(version: u32) -> Option<&'static str> {
+    (version < 13).then_some("Needs macOS 13 or newer.")
+}
 
 /// Which side of the sound system a device is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +177,12 @@ Source #50
         assert_eq!(source(Side::Output, None), "@DEFAULT_MONITOR@");
         assert_eq!(source(Side::Input, Some("mic")), "mic");
         assert_eq!(source(Side::Input, None), "default");
+    }
+
+    #[test]
+    fn a_mac_too_old_to_give_its_sound_says_so() {
+        assert_eq!(refused_by_macos(12), Some("Needs macOS 13 or newer."));
+        assert_eq!((refused_by_macos(13), refused_by_macos(26)), (None, None));
     }
 
     #[test]
