@@ -8,7 +8,7 @@ fn main() {
         return;
     }
     cc::Build::new().file("src/mac_media.m").file("src/mac_pane.m").file("src/mac_record.m").flag("-fobjc-arc").flag("-Wno-deprecated-declarations").compile("neo_mac_media");
-    for framework in ["AppKit", "AVFoundation", "CoreMedia", "CoreGraphics", "Foundation"] {
+    for framework in ["AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreGraphics", "Foundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     // Not there before macOS 12.3, where NeoCap starts all the same and

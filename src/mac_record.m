@@ -282,6 +282,8 @@ void neo_sound_close(void *handle) {
     if (clock != NULL) {
         at = CMSyncConvertTime(at, clock, CMClockGetHostTimeClock());
     }
+    // It cannot have been heard later than now, whatever the clocks make of it.
+    at = CMTimeMinimum(at, CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMSampleBufferGetDuration(piece)));
     hand_over(piece, at, heard, context);
 }
 
@@ -404,6 +406,10 @@ API_AVAILABLE(macos(13.0))
     // The first picture's time and the latest's, and the latest itself.
     CMTime began, latest;
     CMSampleBufferRef shown;
+    // The latest's dots in a place of their own: macOS 15 draws the next
+    // picture over one that is still held, and written again later, it would
+    // show what came after it.
+    CVPixelBufferRef kept;
     // Whether the latest has still to be written.
     BOOL owed;
     NSError *stopped;
@@ -421,6 +427,7 @@ API_AVAILABLE(macos(13.0))
     if (shown != NULL) {
         CFRelease(shown);
     }
+    CVPixelBufferRelease(kept);
     if (format != NULL) {
         CFRelease(format);
     }
@@ -463,22 +470,56 @@ API_AVAILABLE(macos(13.0))
         CFRelease(shown);
     }
     shown = picture;
+    CVPixelBufferRelease(kept);
+    kept = NULL;
+}
+
+// Copies the latest picture's dots, once.
+- (void)keep {
+    CVPixelBufferRef from = shown != NULL && kept == NULL ? CMSampleBufferGetImageBuffer(shown) : NULL;
+    if (from == NULL) {
+        return;
+    }
+    NSDictionary *lies = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+    CVPixelBufferRef to = NULL;
+    if (CVPixelBufferCreate(kCFAllocatorDefault, CVPixelBufferGetWidth(from), CVPixelBufferGetHeight(from), CVPixelBufferGetPixelFormatType(from), (__bridge CFDictionaryRef)lies, &to) != kCVReturnSuccess) {
+        return;
+    }
+    CVPixelBufferLockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferLockBaseAddress(to, 0);
+    for (size_t plane = 0; plane < CVPixelBufferGetPlaneCount(from); plane++) {
+        const uint8_t *here = CVPixelBufferGetBaseAddressOfPlane(from, plane);
+        uint8_t *there = CVPixelBufferGetBaseAddressOfPlane(to, plane);
+        size_t step = CVPixelBufferGetBytesPerRowOfPlane(from, plane), stride = CVPixelBufferGetBytesPerRowOfPlane(to, plane);
+        for (size_t row = 0; row < CVPixelBufferGetHeightOfPlane(from, plane); row++) {
+            memcpy(there + row * stride, here + row * step, MIN(step, stride));
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(to, 0);
+    CVPixelBufferUnlockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+    CVBufferPropagateAttachments(from, to);
+    kept = to;
 }
 
 // Writes the latest picture once more, as of `at`: nothing is sent while
 // nothing on the screen changes, and the movie goes on all the same.
 - (void)hold:(CMTime)at {
-    if (shown == NULL || CMTIME_COMPARE_INLINE(at, <=, latest) || !pictures.readyForMoreMediaData) {
+    [self keep];
+    if (kept == NULL || CMTIME_COMPARE_INLINE(at, <=, latest) || !pictures.readyForMoreMediaData) {
         return;
     }
     CMSampleTimingInfo when = {.duration = kCMTimeInvalid, .presentationTimeStamp = at, .decodeTimeStamp = kCMTimeInvalid};
+    CMVideoFormatDescriptionRef looks = NULL;
     CMSampleBufferRef again = NULL;
-    if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, shown, 1, &when, &again) == noErr && again != NULL) {
+    if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, kept, &looks) == noErr && CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, kept, looks, &when, &again) == noErr) {
         if ([pictures appendSampleBuffer:again]) {
             latest = at;
             owed = NO;
         }
         CFRelease(again);
+    }
+    if (looks != NULL) {
+        CFRelease(looks);
     }
 }
 
@@ -646,6 +687,7 @@ void *neo_movie_open(const neo_subject *what, const char *path, double patience,
               if (movie == nil || movie->closing || !CMTIME_IS_NUMERIC(movie->latest)) {
                   return;
               }
+              [movie keep];
               // A moment back, so as not to be ahead of a picture on its way.
               CMTime now = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMTimeMake(1, 5));
               if (movie->owed) {

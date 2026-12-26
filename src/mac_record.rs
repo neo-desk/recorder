@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::capture::{Options, Target};
-use crate::mix::{CHANNELS, Mixer};
+use crate::mix::{CHANNELS, Mixer, RATE};
 use crate::sound::Source;
 
 type HeardFn = extern "C" fn(context: *mut c_void, at: f64, samples: *const f32, frames: c_int);
@@ -379,6 +379,10 @@ fn record(what: &Subject, path: &CString, sources: &[Source], shared: &Shared) -
     begin(&mut sounds);
     let (rest, unheard) = sounds.finish(until);
     write(rest);
+    // A little more than there is: the encoder keeps its last moments to
+    // itself, and a sound shorter than its picture would be out of step
+    // where parts are joined. What is beyond the end is not in the movie.
+    write(vec![0.0; RATE as usize / 5 * CHANNELS]);
     // SAFETY: as above.
     if unsafe { neo_movie_close(movie, until, err.as_mut_ptr().cast(), err.len() as c_int) } != 0 {
         return Err(format!("The recording could not be saved: {}.", said(&err)));
