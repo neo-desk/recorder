@@ -28,7 +28,7 @@ ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -12
 say 'ffmpeg by itself'; ffmpeg -y -loglevel error -f avfoundation -framerate 60 -capture_cursor 1 -i "Capture screen 0:none" -t 2 -c:v h264_videotoolbox -b:v 20M -pix_fmt yuv420p /tmp/alone.mp4 & F1=$!; sleep 6; kill -9 $F1 2>/dev/null; ls -la /tmp/alone.mp4
 PATH=/tmp/bin:$PATH $N --dir $R 2>$O/err.txt & A=$!
 sleep 4; $U esc; open /tmp/Beeper.app; sleep 8
-say 'the background recording'; find $TMPDIR -path '*neo-cap-replay*' | xargs ls -la; told recorder.save-replay; sleep 3; saved replay; grep -v objc /tmp/ffmpeg.log | tail -20
+say 'the background recording'; find $TMPDIR -path '*neo-cap-replay*' | xargs ls -la; told recorder.save-replay; sleep 3; saved replay; sleep 6; find $TMPDIR -path '*neo-cap-replay*' | xargs ls -la; grep -v objc /tmp/ffmpeg.log | tail -20
 $NEO watch recorder > $O/events.txt 2>&1 & W=$!
 say computer sound; told recorder.computer-sound true; rec computer 5
 say both; told recorder.microphone true; rec both 5; echo "beats from $(cat /tmp/beats.txt)"; grep ONSET $O/err.txt | tail -12; $U mic 2>/dev/null; /tmp/mic

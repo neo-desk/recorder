@@ -5,6 +5,13 @@ on:
 permissions:
   contents: write
 jobs:
+  replay:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ffmpeg >/tmp/brew.txt 2>&1 || tail -5 /tmp/brew.txt
+      - run: bash .github/mactrial/replay.sh
   mac:
     strategy:
       fail-fast: false
