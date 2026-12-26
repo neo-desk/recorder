@@ -96,7 +96,7 @@ impl Feed {
         use std::time::Duration;
 
         let wrong = |e: std::io::Error| format!("{} could not be recorded: {e}", source.name());
-        let mut sounds = crate::mac_record::Sounds::open(&[source])?;
+        let mut sounds = crate::mac_record::Sounds::open(&[source], 5.0)?;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(wrong)?;
         let port = listener.local_addr().map_err(wrong)?.port();
         listener.set_nonblocking(true).map_err(wrong)?;

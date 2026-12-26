@@ -258,6 +258,8 @@ struct Recorder {
     autostart_error: Option<String>,
     /// A problem to report once the recording made so far has been saved.
     status_after_stop: Option<String>,
+    /// The recording being finished and saved, behind the window.
+    saving: Option<std::thread::JoinHandle<()>>,
     /// Off for screenshots and tests, which must not grab a system-wide shortcut.
     register_hotkey: bool,
     /// Start recording as soon as the window is up (`--record`).
@@ -377,6 +379,8 @@ enum Msg {
     ReplaySaved(Result<Saved, String>),
     /// See that the background recording is still going, as it was asked for.
     ReplayCheck,
+    /// Time to see whether the recording is still going.
+    RecordingCheck,
     /// The background recording asked for by this number has begun, or has not.
     ReplayBegun(u64, capture::Begun),
     /// A shortcut was pressed: the system's number for it.
@@ -614,6 +618,7 @@ impl Recorder {
             tray_state: TrayState::default(),
             autostart_error: None,
             status_after_stop: None,
+            saving: None,
             register_hotkey,
             auto_record: false,
             auto_shot: false,
@@ -748,6 +753,11 @@ impl Recorder {
         }
     }
 
+    /// What is said under the switch for showing mouse clicks.
+    fn clicks_note(&self) -> &'static str {
+        if self.choices.output_sound && !capture::clicks_with_sound() { "Needs macOS 15 or newer while computer sound is recorded." } else { "" }
+    }
+
     fn busy(&self) -> bool {
         matches!(self.phase, Phase::Starting(_) | Phase::Recording)
     }
@@ -761,7 +771,9 @@ impl Recorder {
         match self.proxy.clone() {
             // Joining parts and making a GIF take a while; keep the window responsive.
             Some(proxy) => {
-                std::thread::spawn(move || proxy.send(Msg::Finished(session.finish(gif))));
+                self.saving = Some(std::thread::spawn(move || {
+                    proxy.send(Msg::Finished(session.finish(gif)));
+                }));
             }
             None => self.update(Msg::Finished(session.finish(gif))),
         }
@@ -1283,6 +1295,12 @@ impl Recorder {
                 }
             }
             Msg::Stop => self.stop(),
+            Msg::RecordingCheck => {
+                // What is saved, or why it ended, is said as for any other.
+                if self.phase == Phase::Recording && self.session.as_ref().is_some_and(|s| s.ended()) {
+                    self.stop();
+                }
+            }
             Msg::Finished(result) => {
                 self.shot_in_flight = false;
                 // A screenshot, which has no length, also goes on the clipboard.
@@ -1485,6 +1503,10 @@ impl Recorder {
                 // Finish the file rather than leave a broken one behind.
                 if let Some(session) = self.session.take() {
                     let _ = session.finish(self.choices.gif);
+                }
+                // And one already being finished is waited for.
+                if let Some(saving) = self.saving.take() {
+                    let _ = saving.join();
                 }
                 self.end_replay();
                 self.quit = true;
@@ -1698,7 +1720,7 @@ impl Recorder {
         let glass_note = if env.glass_enabled { "Translucent, like other Neo windows." } else { "Glass windows are off in Settings." };
         options = options.push(option("Glass window", glass_note.into(), env.glass, Msg::Glass));
         if cfg!(target_os = "macos") {
-            options = options.push(option("Show mouse clicks", String::new(), self.choices.show_clicks, Msg::ShowClicks));
+            options = options.push(option("Show mouse clicks", self.clicks_note().into(), self.choices.show_clicks, Msg::ShowClicks));
         }
         col = col.push(options);
         let ready = self.mode != Mode::Window || self.selected.is_some_and(|id| self.windows.iter().any(|w| w.id == id));
@@ -2312,6 +2334,8 @@ impl Reactive for NeoCap {
         let looks = Happens::every_while(Duration::from_secs(2), &recorder.map(|r| r.pane_up())).map(|()| Msg::Library);
         let plays = Happens::every_while(Duration::from_millis(16), &playing(true)).merge(&Happens::every_while(Duration::from_millis(120), &playing(false))).map(|()| Msg::PlayerTick);
         let checks = Happens::every_while(Duration::from_secs(5), &recorder.map(|r| r.pane && r.register_hotkey && r.choices.replay.minutes > 0)).map(|()| Msg::ReplayCheck);
+        // One that NeoCap makes itself may end by itself (see `Session::ended`).
+        let ends = Happens::every_while(Duration::from_secs(1), &recorder.map(|r| cfg!(target_os = "macos") && r.phase == Phase::Recording)).map(|()| Msg::RecordingCheck);
         let pane = Behavior::constant(self_pane);
         let msgs = io
             .ui
@@ -2324,6 +2348,7 @@ impl Reactive for NeoCap {
             .merge(&looks)
             .merge(&plays)
             .merge(&checks)
+            .merge(&ends)
             .merge(&flash_frames);
 
         let choices = msgs.fold(first, |c, m| c.step(&m));

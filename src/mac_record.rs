@@ -35,14 +35,15 @@ struct Subject {
 unsafe extern "C" {
     fn neo_macos() -> c_int;
     fn neo_now() -> f64;
-    fn neo_sound_open(heard: HeardFn, context: *mut c_void, err: *mut c_char, errlen: c_int) -> *mut c_void;
+    fn neo_sound_open(heard: HeardFn, context: *mut c_void, patience: f64, err: *mut c_char, errlen: c_int) -> *mut c_void;
     fn neo_sound_ended(sound: *mut c_void) -> c_int;
     fn neo_sound_close(sound: *mut c_void);
     fn neo_microphone_open(heard: HeardFn, context: *mut c_void, err: *mut c_char, errlen: c_int) -> *mut c_void;
+    fn neo_microphone_wrong(microphone: *mut c_void, err: *mut c_char, errlen: c_int) -> c_int;
     fn neo_microphone_close(microphone: *mut c_void);
-    fn neo_movie_open(what: *const Subject, path: *const c_char, err: *mut c_char, errlen: c_int) -> *mut c_void;
+    fn neo_movie_open(what: *const Subject, path: *const c_char, patience: f64, err: *mut c_char, errlen: c_int) -> *mut c_void;
     fn neo_movie_began(movie: *mut c_void) -> f64;
-    fn neo_movie_ended(movie: *mut c_void) -> c_int;
+    fn neo_movie_ended(movie: *mut c_void, err: *mut c_char, errlen: c_int) -> c_int;
     fn neo_movie_sound(movie: *mut c_void, from: i64, samples: *const f32, frames: c_int) -> c_int;
     fn neo_movie_stop(movie: *mut c_void, until: f64);
     fn neo_movie_close(movie: *mut c_void, until: f64, err: *mut c_char, errlen: c_int) -> c_int;
@@ -99,18 +100,18 @@ struct Listening {
 unsafe impl Send for Listening {}
 
 impl Listening {
-    fn open(source: Source, to: Sender<Piece>) -> Result<Self, String> {
+    fn open(source: Source, to: Sender<Piece>, patience: f64) -> Result<Self, String> {
         let ear = Box::new(Ear { source, to });
         let context = (&raw const *ear).cast_mut().cast::<c_void>();
         // SAFETY: `ear` is kept until after the source is closed.
         let handle = opened(|err, len| unsafe {
             match source {
-                Source::Computer => neo_sound_open(heard, context, err, len),
+                Source::Computer => neo_sound_open(heard, context, patience, err, len),
                 Source::Microphone => neo_microphone_open(heard, context, err, len),
             }
         })
         .map_err(|e| match source {
-            Source::Computer => format!("The computer's sound could not be recorded: {e}."),
+            Source::Computer => format!("The computer's sound could not be recorded: {e}. {}", crate::capture::permission_hint()),
             Source::Microphone => e,
         })?;
         Ok(Self { handle, ear })
@@ -119,6 +120,14 @@ impl Listening {
     fn ended(&self) -> bool {
         // SAFETY: the handle is open, and of the kind asked.
         self.ear.source == Source::Computer && unsafe { neo_sound_ended(self.handle) } != 0
+    }
+
+    /// Why the microphone is not heard after all, if the user, asked, said
+    /// no, or it could not be begun when they said yes.
+    fn wrong(&self) -> Option<String> {
+        let mut err = [0u8; 512];
+        // SAFETY: the handle is open, and of the kind asked.
+        (self.ear.source == Source::Microphone && unsafe { neo_microphone_wrong(self.handle, err.as_mut_ptr().cast(), err.len() as c_int) } != 0).then(|| said(&err))
     }
 }
 
@@ -152,9 +161,10 @@ impl Sounds {
     /// Begins listening to each of `sources`. Takes a moment, or as long as
     /// the user takes to answer if the system asks them first, so call it
     /// off the main thread.
-    pub fn open(sources: &[Source]) -> Result<Self, String> {
+    /// The system is given `patience`, in seconds, to begin.
+    pub fn open(sources: &[Source], patience: f64) -> Result<Self, String> {
         let (to, from) = channel();
-        let listening = sources.iter().map(|s| Listening::open(*s, to.clone())).collect::<Result<_, _>>()?;
+        let listening = sources.iter().map(|s| Listening::open(*s, to.clone(), patience)).collect::<Result<_, _>>()?;
         Ok(Self { listening, to, from, mixer: Mixer::default(), tried: Instant::now() })
     }
 
@@ -179,7 +189,7 @@ impl Sounds {
             self.tried = Instant::now();
             for i in 0..self.listening.len() {
                 if self.listening[i].ended()
-                    && let Ok(again) = Listening::open(self.listening[i].ear.source, self.to.clone())
+                    && let Ok(again) = Listening::open(self.listening[i].ear.source, self.to.clone(), 1.0)
                 {
                     self.listening[i] = again;
                 }
@@ -188,14 +198,15 @@ impl Sounds {
         self.until(now() - LATE)
     }
 
-    /// The rest, up to `until`, listening no more.
-    fn finish(mut self, until: f64) -> Vec<f32> {
+    /// The rest, up to `until`, listening no more, and what went wrong with it.
+    fn finish(mut self, until: f64) -> (Vec<f32>, Option<String>) {
         let still = until + LATE - now();
         if still > 0.0 && !self.listening.is_empty() {
             std::thread::sleep(Duration::from_secs_f64(still.min(LATE)));
         }
+        let wrong = self.listening.iter().find_map(Listening::wrong);
         self.listening.clear();
-        self.until(until)
+        (self.until(until), wrong)
     }
 }
 
@@ -282,6 +293,11 @@ impl Recording {
         }
     }
 
+    /// Whether it is over, told to end or not.
+    pub fn ended(&self) -> bool {
+        matches!(*self.0.stage.lock().unwrap_or_else(|e| e.into_inner()), Stage::Over(_))
+    }
+
     /// Tells it to end as of now. Returns at once.
     pub fn interrupt(&self) {
         self.0.until.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(now);
@@ -300,13 +316,20 @@ impl Drop for Recording {
     }
 }
 
+/// How long the system is given to begin, in seconds: it may be asking the
+/// user first.
+const PATIENCE: f64 = 30.0;
+/// And to send the first picture, once it has.
+const FIRST_PICTURE: Duration = Duration::from_secs(10);
+
 /// The whole of a recording, from beginning to end.
 fn record(what: &Subject, path: &CString, sources: &[Source], shared: &Shared) -> Result<(), String> {
     // Listening first: nothing is missing from the first picture on.
-    let mut sounds = Sounds::open(sources)?;
+    let mut sounds = Sounds::open(sources, PATIENCE)?;
     // SAFETY: `what` and `path` live through the call.
-    let movie = opened(|err, len| unsafe { neo_movie_open(what, path.as_ptr(), err, len) }).map_err(|e| format!("The screen could not be recorded: {e}. {}", crate::capture::permission_hint()))?;
+    let movie = opened(|err, len| unsafe { neo_movie_open(what, path.as_ptr(), PATIENCE, err, len) }).map_err(|e| format!("The screen could not be recorded: {e}. {}", crate::capture::permission_hint()))?;
     shared.set(Stage::Going);
+    let started = Instant::now();
     let mut begun = false;
     // How many samples a side the movie has.
     let mut written: i64 = 0;
@@ -325,15 +348,28 @@ fn record(what: &Subject, path: &CString, sources: &[Source], shared: &Shared) -
             sounds.begin(at);
             begun = true;
         }
+        begun
     };
+    let mut err = [0u8; 512];
+    // Why it ended, if it was not told to.
+    let mut why = None;
     let until = loop {
-        begin(&mut sounds);
+        let begun = begin(&mut sounds);
         write(sounds.take());
         if let Some(until) = shared.told_to_end() {
             break until;
         }
         // SAFETY: the movie is open.
-        if unsafe { neo_movie_ended(movie) } != 0 {
+        match unsafe { neo_movie_ended(movie, err.as_mut_ptr().cast(), err.len() as c_int) } {
+            0 => {}
+            // By the system's own button for it: as good as NeoCap's.
+            2 => break now(),
+            _ => {
+                why = Some(format!("The recording ended by itself: {}.", said(&err)));
+                break now();
+            }
+        }
+        if !begun && started.elapsed() > FIRST_PICTURE {
             break now();
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -341,8 +377,11 @@ fn record(what: &Subject, path: &CString, sources: &[Source], shared: &Shared) -
     // SAFETY: the movie is open until it is closed, once, at the end.
     unsafe { neo_movie_stop(movie, until) };
     begin(&mut sounds);
-    write(sounds.finish(until));
-    let mut err = [0u8; 512];
+    let (rest, unheard) = sounds.finish(until);
+    write(rest);
     // SAFETY: as above.
-    if unsafe { neo_movie_close(movie, until, err.as_mut_ptr().cast(), err.len() as c_int) } == 0 { Ok(()) } else { Err(format!("The recording could not be saved: {}.", said(&err))) }
+    if unsafe { neo_movie_close(movie, until, err.as_mut_ptr().cast(), err.len() as c_int) } != 0 {
+        return Err(format!("The recording could not be saved: {}.", said(&err)));
+    }
+    why.or(unheard).map_or(Ok(()), Err)
 }

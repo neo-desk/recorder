@@ -76,8 +76,9 @@ static void hand_over(CMSampleBufferRef piece, CMTime at, neo_heard_fn heard, vo
     free(list);
 }
 
-// How long the system is given to begin: it may be asking the user first.
-static const int64_t PATIENCE = 30 * NSEC_PER_SEC;
+static dispatch_time_t in_seconds(double seconds) {
+    return dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC));
+}
 
 API_AVAILABLE(macos(13.0))
 static NSString *said_of(NSError *error) {
@@ -89,7 +90,7 @@ static NSString *said_of(NSError *error) {
 
 // What there is to record. NULL, and why in `err`, if it may not be known.
 API_AVAILABLE(macos(13.0))
-static SCShareableContent *shareable(char *err, int errlen) {
+static SCShareableContent *shareable(double patience, char *err, int errlen) {
     __block SCShareableContent *found = nil;
     __block NSError *wrong = nil;
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
@@ -100,7 +101,7 @@ static SCShareableContent *shareable(char *err, int errlen) {
                                                     wrong = error;
                                                     dispatch_semaphore_signal(answered);
                                                   }];
-    if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, PATIENCE)) != 0) {
+    if (dispatch_semaphore_wait(answered, in_seconds(patience)) != 0) {
         set_error(err, errlen, @"macOS did not answer");
         return nil;
     }
@@ -112,14 +113,14 @@ static SCShareableContent *shareable(char *err, int errlen) {
 }
 
 API_AVAILABLE(macos(13.0))
-static BOOL begin(SCStream *stream, char *err, int errlen) {
+static BOOL begin(SCStream *stream, double patience, char *err, int errlen) {
     __block NSError *wrong = nil;
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
     [stream startCaptureWithCompletionHandler:^(NSError *error) {
       wrong = error;
       dispatch_semaphore_signal(answered);
     }];
-    if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, PATIENCE)) != 0) {
+    if (dispatch_semaphore_wait(answered, in_seconds(patience)) != 0) {
         [stream stopCaptureWithCompletionHandler:nil];
         set_error(err, errlen, @"macOS did not answer");
         return NO;
@@ -138,7 +139,7 @@ static void end(SCStream *stream) {
       // One that has stopped by itself says so here, which is as good.
       dispatch_semaphore_signal(answered);
     }];
-    dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    dispatch_semaphore_wait(answered, in_seconds(5));
 }
 
 // ---------------------------------------------------------------------------
@@ -173,12 +174,13 @@ API_AVAILABLE(macos(13.0))
 
 // Begins taking what the computer plays, all of it, NeoCap's own included.
 // `heard` is called from another thread until neo_sound_close. NULL, and why
-// in `err`, if it cannot be had. Waits until it has begun, so not to be
-// called on the main thread.
-void *neo_sound_open(neo_heard_fn heard, void *context, char *err, int errlen) {
+// in `err`, if it cannot be had. Waits until it has begun, `patience`
+// seconds at most each time it asks the system, so not to be called on the
+// main thread.
+void *neo_sound_open(neo_heard_fn heard, void *context, double patience, char *err, int errlen) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
-            SCShareableContent *there = shareable(err, errlen);
+            SCShareableContent *there = shareable(patience, err, errlen);
             if (there == nil) {
                 return NULL;
             }
@@ -203,7 +205,7 @@ void *neo_sound_open(neo_heard_fn heard, void *context, char *err, int errlen) {
                 set_error(err, errlen, said_of(error));
                 return NULL;
             }
-            if (!begin(sound->stream, err, errlen)) {
+            if (!begin(sound->stream, patience, err, errlen)) {
                 // Should it begin after all, there is nobody to hear it.
                 dispatch_sync(sound->queue, ^{
                   sound->heard = NULL;
@@ -258,6 +260,8 @@ void neo_sound_close(void *handle) {
     // On its own thread, since beginning takes a while: whether it is still wanted.
     dispatch_queue_t starting;
     BOOL closed;
+    // Why it is not heard, if the user was asked first and it came to nothing.
+    NSString *wrong;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)piece fromConnection:(AVCaptureConnection *)connection {
@@ -298,13 +302,15 @@ void neo_sound_close(void *handle) {
 }
 @end
 
+static NSString *const NOT_ALLOWED = @"NeoCap may not use the microphone. Allow it under System Settings › Privacy & Security › Microphone, or turn Record microphone off.";
+
 // Begins taking the default microphone. If the user has not yet said whether
 // NeoCap may, they are asked, and it is heard from when they say yes.
 void *neo_microphone_open(neo_heard_fn heard, void *context, char *err, int errlen) {
     @autoreleasepool {
         AVAuthorizationStatus may = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
         if (may == AVAuthorizationStatusDenied || may == AVAuthorizationStatusRestricted) {
-            set_error(err, errlen, @"NeoCap may not use the microphone. Allow it under System Settings › Privacy & Security › Microphone, or turn Record microphone off.");
+            set_error(err, errlen, NOT_ALLOWED);
             return NULL;
         }
         NeoMicrophone *microphone = [NeoMicrophone new];
@@ -324,15 +330,26 @@ void *neo_microphone_open(neo_heard_fn heard, void *context, char *err, int errl
         } else {
             [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
                                      completionHandler:^(BOOL granted) {
-                                       if (granted) {
-                                           dispatch_async(microphone->starting, ^{
-                                             [microphone begin];
-                                           });
-                                       }
+                                       dispatch_async(microphone->starting, ^{
+                                         microphone->wrong = granted ? [microphone begin] : NOT_ALLOWED;
+                                       });
                                      }];
         }
         return (void *)CFBridgingRetain(microphone);
     }
+}
+
+// Whether it is not heard after all, and if so why, in `err`.
+int neo_microphone_wrong(void *handle, char *err, int errlen) {
+    NeoMicrophone *microphone = (__bridge NeoMicrophone *)handle;
+    __block NSString *wrong = nil;
+    dispatch_sync(microphone->starting, ^{
+      wrong = microphone->wrong;
+    });
+    if (wrong != nil) {
+        set_error(err, errlen, wrong);
+    }
+    return wrong != nil;
 }
 
 // Once this has returned `heard` is not called again.
@@ -379,6 +396,8 @@ API_AVAILABLE(macos(13.0))
     // The first picture's time and the latest's, and the latest itself.
     CMTime began, latest;
     CMSampleBufferRef shown;
+    // Whether the latest has still to be written.
+    BOOL owed;
     NSError *stopped;
     BOOL closing;
 }
@@ -413,19 +432,29 @@ API_AVAILABLE(macos(13.0))
         return;
     }
     if (!CMTIME_IS_NUMERIC(began)) {
-        [writer startSessionAtSourceTime:at];
-        began = at;
-    } else if (CMTIME_COMPARE_INLINE(at, <=, latest)) {
-        return;
-    }
-    if (pictures.readyForMoreMediaData && [pictures appendSampleBuffer:picture]) {
-        latest = at;
-        CFRetain(picture);
-        if (shown != NULL) {
-            CFRelease(shown);
+        if (!pictures.readyForMoreMediaData) {
+            return;
         }
-        shown = picture;
+        [writer startSessionAtSourceTime:at];
+        if (![pictures appendSampleBuffer:picture]) {
+            // The file has failed, which neo_movie_ended says.
+            return;
+        }
+        began = latest = at;
+    } else {
+        // One the encoder has no room for, or that comes behind a copy of
+        // the one before, is written by the next beat: there may be no other
+        // for as long as nothing on the screen changes.
+        owed = CMTIME_COMPARE_INLINE(at, <=, latest) || !pictures.readyForMoreMediaData || ![pictures appendSampleBuffer:picture];
+        if (!owed) {
+            latest = at;
+        }
     }
+    CFRetain(picture);
+    if (shown != NULL) {
+        CFRelease(shown);
+    }
+    shown = picture;
 }
 
 // Writes the latest picture once more, as of `at`: nothing is sent while
@@ -439,6 +468,7 @@ API_AVAILABLE(macos(13.0))
     if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, shown, 1, &when, &again) == noErr && again != NULL) {
         if ([pictures appendSampleBuffer:again]) {
             latest = at;
+            owed = NO;
         }
         CFRelease(again);
     }
@@ -483,10 +513,10 @@ static SCDisplay *display_of(NSArray<SCDisplay *> *displays, CGRect part) {
 
 // Begins recording to a movie at `path`. NULL, and why in `err`, if it
 // cannot. Waits until it has begun, so not to be called on the main thread.
-void *neo_movie_open(const neo_subject *what, const char *path, char *err, int errlen) {
+void *neo_movie_open(const neo_subject *what, const char *path, double patience, char *err, int errlen) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
-            SCShareableContent *there = shareable(err, errlen);
+            SCShareableContent *there = shareable(patience, err, errlen);
             if (there == nil) {
                 return NULL;
             }
@@ -593,7 +623,7 @@ void *neo_movie_open(const neo_subject *what, const char *path, char *err, int e
                 set_error(err, errlen, said_of(error));
                 return NULL;
             }
-            if (!begin(movie->stream, err, errlen)) {
+            if (!begin(movie->stream, patience, err, errlen)) {
                 dispatch_sync(movie->queue, ^{
                   movie->closing = YES;
                 });
@@ -607,7 +637,7 @@ void *neo_movie_open(const neo_subject *what, const char *path, char *err, int e
               NeoMovie *movie = held;
               // A moment back, so as not to be ahead of a picture on its way.
               CMTime now = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMTimeMake(1, 5));
-              if (movie != nil && !movie->closing && CMTIME_IS_NUMERIC(movie->latest) && CMTimeGetSeconds(CMTimeSubtract(now, movie->latest)) > 0.5) {
+              if (movie != nil && !movie->closing && CMTIME_IS_NUMERIC(movie->latest) && (movie->owed || CMTimeGetSeconds(CMTimeSubtract(now, movie->latest)) > 0.5)) {
                   [movie hold:now];
               }
             });
@@ -634,14 +664,25 @@ double neo_movie_began(void *handle) {
     return -1;
 }
 
-// Whether it has stopped by itself, as when its window is closed.
-int neo_movie_ended(void *handle) {
+// Whether it has ended by itself: 0 if not, 2 if the user ended it with the
+// system's own button, and otherwise 1, as when its window is closed, with
+// why in `err`.
+int neo_movie_ended(void *handle, char *err, int errlen) {
     if (@available(macOS 13.0, *)) {
         NeoMovie *movie = (__bridge NeoMovie *)handle;
-        __block BOOL ended = NO;
+        __block NSError *why = nil;
+        __block int ended = 0;
         dispatch_sync(movie->queue, ^{
-          ended = movie->stopped != nil || movie->writer.status == AVAssetWriterStatusFailed;
+          why = movie->stopped;
+          ended = why == nil ? 0 : [why.domain isEqual:SCStreamErrorDomain] && why.code == SCStreamErrorUserStopped ? 2 : 1;
+          if (movie->writer.status == AVAssetWriterStatusFailed) {
+              why = movie->writer.error;
+              ended = 1;
+          }
         });
+        if (ended == 1) {
+            set_error(err, errlen, said_of(why));
+        }
         return ended;
     }
     return 1;

@@ -92,6 +92,8 @@ pub struct Session {
     stopping: Vec<Running>,
     recorded: Duration,
     since: Option<Instant>,
+    /// What went wrong with a part of it, to be said when it is saved.
+    wrong: Option<String>,
 }
 
 /// What is doing the recording.
@@ -1116,6 +1118,15 @@ pub fn read_png(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
 /// Whether this platform's recorder can record the microphone.
 pub const MICROPHONE: bool = true;
 
+/// Whether mouse clicks can be shown in a recording that has the computer's
+/// sound: macOS draws them for NeoCap from version 15 on.
+pub fn clicks_with_sound() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac_record::macos() >= 15;
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 pub fn permission_hint() -> &'static str {
     if cfg!(target_os = "macos") { "Allow this app under System Settings › Privacy & Security › Screen & System Audio Recording, then try again." } else { "Check that screen recording is allowed for this session." }
 }
@@ -1176,7 +1187,7 @@ impl Session {
         if let Some(dir) = final_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
         }
-        let mut session = Self { target, options, final_path, parts: vec![], running: None, sound: vec![], stopping: vec![], recorded: Duration::ZERO, since: None };
+        let mut session = Self { target, options, final_path, parts: vec![], running: None, sound: vec![], stopping: vec![], recorded: Duration::ZERO, since: None, wrong: None };
         session.begin_part()?;
         Ok(session)
     }
@@ -1189,9 +1200,7 @@ impl Session {
 
     fn begin_part(&mut self) -> Result<(), String> {
         // Two recorders must not run at once.
-        for before in self.stopping.drain(..) {
-            before.wait()?;
-        }
+        self.end_before();
         let path = self.part_path(&format!("part {}", self.parts.len() + 1));
         let (running, sound) = begin(&self.target, &self.options, &path)?;
         self.parts.push(path);
@@ -1199,6 +1208,26 @@ impl Session {
         self.sound = sound;
         self.since = Some(Instant::now());
         Ok(())
+    }
+
+    /// Waits for the parts told to finish. One that went wrong does not
+    /// keep the rest from being made and saved.
+    fn end_before(&mut self) {
+        for before in self.stopping.drain(..) {
+            if let Err(e) = before.wait() {
+                self.wrong.get_or_insert(e);
+            }
+        }
+    }
+
+    /// Whether it has ended without being told to: the window it was of has
+    /// been closed, say. Known only of a recording NeoCap makes itself.
+    pub fn ended(&self) -> bool {
+        match &self.running {
+            #[cfg(target_os = "macos")]
+            Some(Running::Here(recording)) => recording.ended(),
+            _ => false,
+        }
     }
 
     pub fn paused(&self) -> bool {
@@ -1225,10 +1254,7 @@ impl Session {
     /// main thread.
     pub fn finish(mut self, as_gif: bool) -> Result<Saved, String> {
         self.pause();
-        let mut wrong = None;
-        for before in self.stopping.drain(..) {
-            wrong = before.wait().err().or(wrong);
-        }
+        self.end_before();
         let parts: Vec<PathBuf> = self.parts.iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)).cloned().collect();
         let cleanup = |paths: &[PathBuf]| {
             for p in paths {
@@ -1237,7 +1263,7 @@ impl Session {
         };
         if parts.is_empty() {
             cleanup(&self.parts);
-            return Err(wrong.unwrap_or_else(|| format!("The recorder did not save a file. {}", permission_hint())));
+            return Err(self.wrong.take().unwrap_or_else(|| format!("The recorder did not save a file. {}", permission_hint())));
         }
         // One movie, whether or not the recording was paused.
         let movie = if parts.len() == 1 {
@@ -1263,6 +1289,9 @@ impl Session {
             std::fs::rename(&movie, &self.final_path).map_err(|e| format!("Could not save {}: {e}", self.final_path.display()))?;
             self.final_path.clone()
         };
+        if let Some(e) = self.wrong.take() {
+            return Err(format!("{e} What was recorded is saved as {}.", path.display()));
+        }
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         Ok(Saved { path, bytes, length: self.recorded })
     }
@@ -1452,6 +1481,28 @@ fn imp_windows() -> Vec<WindowInfo> {
 
 #[cfg(test)]
 mod tests {
+    /// A recording that has ended, whose one part is `part`.
+    fn ended(dir: &std::path::Path, part: &[u8], wrong: Option<&str>) -> super::Session {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut session = super::Session { target: super::Target::Screen, options: Default::default(), final_path: dir.join("Movie.mp4"), parts: vec![], running: None, sound: vec![], stopping: vec![], recorded: std::time::Duration::from_secs(5), since: None, wrong: wrong.map(str::to_owned) };
+        session.parts = vec![session.part_path("part 1")];
+        std::fs::write(&session.parts[0], part).unwrap();
+        session
+    }
+
+    #[test]
+    fn a_recording_that_went_wrong_part_way_is_kept_and_not_called_saved() {
+        let dir = std::env::temp_dir().join(format!("neo-cap-wrong-{}", std::process::id()));
+        let said = ended(&dir, b"half a movie", Some("The disk is full.")).finish(false).unwrap_err();
+        assert!(said.starts_with("The disk is full.") && said.contains("Movie.mp4"), "{said}");
+        assert_eq!(std::fs::read(dir.join("Movie.mp4")).unwrap(), b"half a movie", "what there is of it is there");
+        // With nothing to keep, only what went wrong is said.
+        let said = ended(&dir, b"", Some("macOS sent no picture.")).finish(false).unwrap_err();
+        assert_eq!(said, "macOS sent no picture.");
+        assert!(ended(&dir, b"a movie", None).finish(false).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn all_of_a_second_display_is_taken_as_an_area() {
         use super::Target;
