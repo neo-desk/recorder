@@ -197,6 +197,25 @@ fn ffmpeg() -> Command {
     neo_desktop::command(neo_desktop::fs::tool("ffmpeg"))
 }
 
+/// What goes before each live input, for ffmpeg to keep enough of it while
+/// another keeps it busy: asked of the ffmpeg there is, once, since from
+/// 9.1 on it sees to that itself and will not start if it is told to.
+pub fn queued() -> &'static [&'static str] {
+    static TOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let told = *TOLD.get_or_init(|| ffmpeg().arg("-version").stdin(Stdio::null()).output().is_ok_and(|o| wants_queue(&String::from_utf8_lossy(&o.stdout))));
+    if told { &["-thread_queue_size", "1024"] } else { &[] }
+}
+
+/// Whether the ffmpeg that says `version` of itself takes that option for
+/// an input. One built from the source as it stands gives no number, and is
+/// taken to be new.
+fn wants_queue(version: &str) -> bool {
+    let Some(number) = version.split_whitespace().nth(2) else { return false };
+    let mut parts = number.trim_start_matches('n').split(|c: char| !c.is_ascii_digit()).map(|p| p.parse::<u32>().ok());
+    let Some(Some(major)) = parts.next() else { return false };
+    (major, parts.next().flatten().unwrap_or(0)) < (9, 1)
+}
+
 /// What a recorder is started with: the program running, and the sounds
 /// NeoCap is taking itself to hand to it, kept for as long as it runs.
 type Started = (Child, Vec<crate::sound::Feed>);
@@ -218,7 +237,7 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
             let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
             // One that cannot be had is done without; the recording is made all the same.
             if wanted && let Ok(feed) = Feed::open(source) {
-                cmd.args(feed.input());
+                cmd.args(queued()).args(feed.input());
                 feeds.push(feed);
                 sounds.push(source);
             }
@@ -229,23 +248,23 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
         // PulseAudio, or PipeWire answering as it: the devices chosen, what
         // is playing being the "monitor" of where it plays.
         if options.output_sound {
-            cmd.args(["-thread_queue_size", "1024", "-f", "pulse", "-i", &audio::source(Side::Output, options.output.as_deref())]);
+            cmd.args(queued()).args(["-f", "pulse", "-i", &audio::source(Side::Output, options.output.as_deref())]);
             sounds.push(Source::Computer);
         }
         if options.microphone {
-            cmd.args(["-thread_queue_size", "1024", "-f", "pulse", "-i", &audio::source(Side::Input, options.input.as_deref())]);
+            cmd.args(queued()).args(["-f", "pulse", "-i", &audio::source(Side::Input, options.input.as_deref())]);
             sounds.push(Source::Microphone);
         }
     }
     #[cfg(target_os = "macos")]
     {
         if options.output_sound && let Ok(feed) = crate::sound::Feed::open(Source::Computer) {
-            cmd.args(feed.input());
+            cmd.args(queued()).args(feed.input());
             feeds.push(feed);
             sounds.push(Source::Computer);
         }
         if options.microphone {
-            cmd.args(["-thread_queue_size", "1024", "-f", "avfoundation", "-i", ":default"]);
+            cmd.args(queued()).args(["-f", "avfoundation", "-i", ":default"]);
             sounds.push(Source::Microphone);
         }
     }
@@ -1501,6 +1520,14 @@ mod tests {
         assert_eq!(said, "macOS sent no picture.");
         assert!(ended(&dir, b"a movie", None).finish(false).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_is_told_how_much_to_keep_only_where_it_takes_that() {
+        let wants = |v: &str| super::wants_queue(&format!("ffmpeg version {v} Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with gcc"));
+        assert!(wants("6.1.1-3ubuntu5") && wants("n7.1") && wants("8.0.1") && wants("9.0"));
+        assert!(!wants("9.1") && !wants("9.1.2-full_build-www.gyan.dev") && !wants("10.0") && !wants("N-121000-gabcdef"));
+        assert!(!super::wants_queue(""), "and says nothing at all");
     }
 
     #[test]
