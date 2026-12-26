@@ -24,11 +24,9 @@ rec() { # name seconds
 
 SwitchAudioSource -t output -s "BlackHole 2ch"; SwitchAudioSource -t input -s "BlackHole 2ch"
 F=$(which ffmpeg); mkdir -p /tmp/bin; printf '#!/bin/bash\necho "$(date +%%T) $$ $*" >> /tmp/ffmpeg.log\nexec %s "$@" 2>> /tmp/ffmpeg.log\n' $F > /tmp/bin/ffmpeg; chmod +x /tmp/bin/ffmpeg
-ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -12
-say 'ffmpeg by itself'; ffmpeg -y -loglevel error -f avfoundation -framerate 60 -capture_cursor 1 -i "Capture screen 0:none" -t 2 -c:v h264_videotoolbox -b:v 20M -pix_fmt yuv420p /tmp/alone.mp4 & F1=$!; sleep 6; kill -9 $F1 2>/dev/null; ls -la /tmp/alone.mp4
 PATH=/tmp/bin:$PATH $N --dir $R 2>$O/err.txt & A=$!
-sleep 4; $U esc; open /tmp/Beeper.app; sleep 8
-say 'the background recording'; find $TMPDIR -path '*neo-cap-replay*' | xargs ls -la; told recorder.save-replay; sleep 3; saved replay; sleep 6; find $TMPDIR -path '*neo-cap-replay*' | xargs ls -la; grep -v objc /tmp/ffmpeg.log | tail -20
+sleep 4; $U esc; open /tmp/Beeper.app; sleep 28
+say 'the background recording'; told recorder.save-replay; sleep 3; saved replay; grep -v 'objc\|in#0' /tmp/ffmpeg.log | tail -5 | cut -c1-300
 $NEO watch recorder > $O/events.txt 2>&1 & W=$!
 say computer sound; told recorder.computer-sound true; rec computer 5
 say both; told recorder.microphone true; rec both 5; echo "beats from $(cat /tmp/beats.txt)"; grep ONSET $O/err.txt | tail -12; $U mic 2>/dev/null; /tmp/mic
@@ -39,22 +37,4 @@ say paused twice; told recorder.record; sleep 2.5; told recorder.pause; sleep 1;
 say 'a window closed while it is recorded'; id=$($N --list-windows | awk -F'\t' '/Beeper/{print $1;exit}'); told recorder.mode window; told recorder.refresh; told recorder.choose-window $id; told recorder.record; sleep 3; pkill Beeper; sleep 3; told recorder.stop; saved closed; tail -2 $O/events.txt
 told recorder.quit; sleep 1; pgrep -l neo-recorder; printf 'launch-at-startup = false\n' > $NEO_CONFIG_DIR/apps/neo-recorder.toml
 
-say 'as an app of its own, asking'
-L=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister; $L -f /tmp/NeoCap.app
-launchctl setenv NEO_CONFIG_DIR $NEO_CONFIG_DIR
-grant() { # service database
-  echo 'identifier "org.neo.Recorder"' | csreq -r- -b /tmp/req.bin; h=$(xxd -p /tmp/req.bin | tr -d '\n')
-  sudo sqlite3 "$2" "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,csreq,indirect_object_identifier,flags) VALUES('$1','org.neo.Recorder',0,2,4,1,X'$h','UNUSED',0)" && echo granted $1; }
-S="/Library/Application Support/com.apple.TCC/TCC.db"; M="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-open -n /tmp/NeoCap.app --args --dir $R; sleep 3; told recorder.computer-sound true; told recorder.record; sleep 4; screencapture -x $O/perm-refused.png; tail -1 $O/events.txt; told recorder.quit; sleep 1; pkill neo-recorder
-osascript -e 'tell application "System Events" to click button "Deny" of window 1 of process "UserNotificationCenter"' 2>&1 | head -1
-grant kTCCServiceScreenCapture "$S"; sudo killall tccd; killall tccd; sleep 1
-killall UserNotificationCenter 2>/dev/null
-say 'allowed the screen; as it was before, with screencapture, then with the computer sound'
-open -n /tmp/NeoCap.app --args --dir $R; sleep 3; told recorder.computer-sound false; told recorder.record; sleep 4; screencapture -x $O/granted-0.png; told recorder.stop; saved granted-before
-told recorder.computer-sound true; told recorder.record; sleep 4; screencapture -x $O/granted-1.png; told recorder.stop; saved granted; tail -1 $O/events.txt; told recorder.quit; sleep 1; pkill neo-recorder
-say 'another build, signed the same way, as after an update'
-strip /tmp/NeoCap.app/Contents/MacOS/neo-recorder 2>/dev/null; codesign --force --deep --sign - --identifier org.neo.Recorder -r '=designated => identifier "org.neo.Recorder"' /tmp/NeoCap.app; codesign -dv /tmp/NeoCap.app 2>&1 | grep CDHash
-grant kTCCServiceMicrophone "$M"; killall tccd
-open -n /tmp/NeoCap.app --args --dir $R; sleep 4; told recorder.computer-sound true; told recorder.microphone true; told recorder.record; sleep 4; screencapture -x $O/updated.png; told recorder.stop; saved updated; told recorder.quit; sleep 1
-kill $W; cat $O/err.txt; ls $O; exit 0
+cat $O/err.txt | grep -v ONSET; exit 0
