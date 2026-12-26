@@ -421,6 +421,9 @@ enum Msg {
     Glass(bool),
     Hide,
     Quit,
+    /// Start again on the version installed, as NeoToolbox asks once
+    /// NeoCap was updated while open: after any recording is saved.
+    RestartForUpdate,
     Geometry(WindowGeometry),
     Open,
     Reveal,
@@ -462,6 +465,7 @@ fn commands() -> Commands<Msg> {
         .add("done", "Goes back from what was saved, or what went wrong, to choosing what to record.", || Msg::Reset)
         .add("ask-permission", "Asks the system for leave to record the screen.", || Msg::AskPermission)
         .add("quit", "Finishes any recording and quits.", || Msg::Quit)
+        .add("updates.restart", "Starts NeoCap again on the version installed: at once, or once a recording is saved.", || Msg::RestartForUpdate)
         .event("recording-started", "mode, path", "A recording began: of the screen, a window or an area, to be saved at path.")
         .event("recording-saved", "path, seconds, bytes", "A recording was stopped and saved.")
         .event("replay-saved", "path, seconds, bytes", "The last minutes of the background recording were saved.")
@@ -1122,6 +1126,9 @@ impl Recorder {
         let failed = matches!(self.phase, Phase::Failed(_));
         self.apply(m);
         self.settle();
+        // While a recording is made or saved, restarting NeoCap would lose
+        // it: an update's restart, asked here or from NeoToolbox, waits.
+        neo_desktop::update::hold_restart(matches!(self.phase, Phase::Starting(_) | Phase::Recording | Phase::Saving).then_some("the recording"));
         if let (Phase::Failed(e), false, false) = (&self.phase, failed, polled) {
             self.say("failed", json!({ "error": e }));
         }
@@ -1500,6 +1507,9 @@ impl Recorder {
                 }
             }
             Msg::Hide => self.put_away(),
+            Msg::RestartForUpdate => {
+                neo_desktop::update::restart_when_free();
+            }
             Msg::Quit => {
                 self.end_pick();
                 // Finish the file rather than leave a broken one behind.
