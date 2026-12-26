@@ -1,0 +1,40 @@
+name: Mac trial
+on:
+  push:
+    branches: [claude/mac-sound-trial]
+permissions:
+  contents: write
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix: { on: [macos-15, macos-26] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: The Objective-C alone
+        run: clang -fsyntax-only -fobjc-arc -mmacosx-version-min=11.0 -Wall -Wno-deprecated-declarations src/mac_record.m
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: 'mactrial-${{ matrix.on }}' }
+      - name: Tools and a sound card
+        run: (brew install ffmpeg switchaudio-osx; brew install --cask blackhole-2ch; sudo killall coreaudiod) >/tmp/brew.txt 2>&1 || tail -5 /tmp/brew.txt
+      - run: cargo build --release --locked
+      - name: neo
+        run: |
+          git clone -q https://github.com/neo-desk/toolkit /tmp/toolkit && cd /tmp/toolkit && git checkout -q 6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283
+          CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target cargo build --release -p neo-cli
+      - run: swiftc -O .github/mactrial/ui.swift -o /tmp/ui && swiftc -O .github/mactrial/beeper.swift -o /tmp/beeper
+      - run: bash .github/mactrial/drive.sh 2>&1 | tee /tmp/drive.txt
+        timeout-minutes: 6
+      - name: Tests
+        if: always()
+        run: cargo test --locked 2>&1 | tail -60 | tee /tmp/tests.txt; exit ${PIPESTATUS[0]}
+      - if: always()
+        run: |
+          mkdir -p shots; cp /tmp/drive.txt /tmp/tests.txt shots/ || true
+          rm -rf /tmp/pub; mkdir /tmp/pub; cp -r shots /tmp/pub/; cd /tmp/pub
+          git init -q -b shots; git config user.name trial; git config user.email trial@users.noreply.github.com
+          git add -A; git commit -qm "What the trial made"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" shots:claude/mac-sound-shots-${{ matrix.on }}
