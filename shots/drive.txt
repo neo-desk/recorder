@@ -1,0 +1,120 @@
+26.7.3
+System Integrity Protection status: disabled.
+frame (0.0, 0.0, 1024.0, 768.0) visible (0.0, 63.0, 1024.0, 674.0) scale 1.0
+trusted to post events: true to record: true
+Apple Virtual Sound Device
+BlackHole 2ch
+Null Audio Device
+Apple Virtual Sound Device
+BlackHole 2ch
+Null Audio Device
+Apple Virtual Sound Device
+input: Apple Virtual Sound Device
+/tmp/NeoCap.app: replacing existing signature
+/tmp/Beeper.app: replacing existing signature
+output audio device set to "BlackHole 2ch"
+input audio device set to "BlackHole 2ch"
+--- the background recording
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=13500000/225583|duration=20.051822
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=21.321146
+format|duration=21.321146|size=441812
+[Parsed_astats_0 @ 0xa36c14d80] Overall
+[Parsed_astats_0 @ 0xa36c14d80] Peak level dB: -5.955079
+[Parsed_astats_0 @ 0xa36c14d80] RMS level dB: -16.077411
+13:37:57 4220 -version
+13:37:57 4235 -y -loglevel error -f avfoundation -framerate 60 -capture_cursor 1 -i Capture screen 0:none -isync 0 -f matroska -i tcp://127.0.0.1:49234 -c:v h264_videotoolbox -b:v 20M -pix_fmt yuv420p -g 120 -map 0:v -map 1:a -c:a aac -b:a 160k -metadata:s:a:0 title=Computer sound -metadata:s:a:0 ha
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+13:38:20 4732 -y -loglevel error -f concat -safe 0 -i /tmp/recs/Neo Replay 2026-12-26 at 13.38.20.parts.txt -map 0 -c copy -metadata:s:a:0 title=Computer sound -metadata:s:a:0 handler_name=Computer sound -disposition:a:0 default /tmp/recs/Neo Replay 2026-12-26 at 13.38.20.mp4
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=3240000/54131|duration=24.058222
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=24.804875
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=24.804875
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=24.804896
+format|duration=24.804896|size=818139
+[Parsed_astats_0 @ 0x9e0c1d080] Overall
+[Parsed_astats_0 @ 0x9e0c1d080] Peak level dB: 0.049665
+[Parsed_astats_0 @ 0x9e0c1d080] RMS level dB: -11.906779
+--- computer sound
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=6840/121|duration=4.016667
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=4.016667
+format|duration=4.016667|size=96810
+[Parsed_astats_0 @ 0x86d009b00] Overall
+[Parsed_astats_0 @ 0x86d009b00] Peak level dB: -5.588602
+[Parsed_astats_0 @ 0x86d009b00] RMS level dB: -16.063599
+--- both
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=964/17|duration=4.233333
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=4.233313
+format|duration=4.233333|size=99323
+[Parsed_astats_0 @ 0x892c1d200] Overall
+[Parsed_astats_0 @ 0x892c1d200] Peak level dB: -5.762211
+[Parsed_astats_0 @ 0x892c1d200] RMS level dB: -22.471324
+beats from 213.4028180416667
+ONSET mic at 285.403 raw 285.395 heard 285.406 frames 512
+ONSET mic at 285.403 raw 285.395 heard 285.407 frames 512
+ONSET computer at 285.384 raw 285.373 heard 285.426 frames 960
+ONSET computer at 285.425 raw 285.406 heard 285.472 frames 960
+ONSET mic at 286.403 raw 286.398 heard 286.409 frames 512
+ONSET mic at 286.403 raw 286.398 heard 286.409 frames 512
+ONSET computer at 286.384 raw 286.373 heard 286.429 frames 960
+ONSET computer at 286.425 raw 286.406 heard 286.475 frames 960
+ONSET mic at 287.403 raw 287.400 heard 287.412 frames 512
+ONSET mic at 287.403 raw 287.400 heard 287.412 frames 512
+ONSET computer at 287.386 raw 287.373 heard 287.432 frames 960
+ONSET computer at 287.425 raw 287.406 heard 287.467 frames 960
+latency 0.0 <AVAudioFormat 0xc98cdccd0:  2 ch,  48000 Hz, Float32, deinterleaved>
+HAL mic at 289.403 heard 289.423
+HAL mic at 290.403 heard 290.425
+HAL mic at 291.403 heard 291.429
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=2985/52|duration=3.450000
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=3.450000
+format|duration=3.450000|size=76387
+[Parsed_astats_0 @ 0xb62c1cfc0] Overall
+[Parsed_astats_0 @ 0xb62c1cfc0] Peak level dB: -5.729267
+[Parsed_astats_0 @ 0xb62c1cfc0] RMS level dB: -15.171272
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=11580/203|duration=3.366667
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=3.366667
+format|duration=3.366667|size=73879
+[Parsed_astats_0 @ 0xc60c1d5c0] Overall
+[Parsed_astats_0 @ 0xc60c1d5c0] Peak level dB: -5.764147
+[Parsed_astats_0 @ 0xc60c1d5c0] RMS level dB: -17.815365
+ONSET mic at 298.403 raw 298.398 heard 298.409 frames 512
+ONSET mic at 298.403 raw 298.398 heard 298.409 frames 512
+ONSET computer at 298.384 raw 298.373 heard 298.429 frames 960
+ONSET computer at 298.425 raw 298.410 heard 298.468 frames 960
+ONSET mic at 299.403 raw 299.400 heard 299.412 frames 512
+ONSET mic at 299.403 raw 299.400 heard 299.412 frames 512
+ONSET computer at 299.386 raw 299.373 heard 299.432 frames 960
+ONSET computer at 299.425 raw 299.410 heard 299.460 frames 960
+ONSET mic at 300.403 raw 300.392 heard 300.405 frames 512
+ONSET mic at 300.403 raw 300.392 heard 300.405 frames 512
+ONSET computer at 300.388 raw 300.373 heard 300.423 frames 960
+ONSET computer at 300.425 raw 300.410 heard 300.463 frames 960
+ONSET mic at 301.403 raw 301.395 heard 301.406 frames 512
+ONSET mic at 301.403 raw 301.395 heard 301.406 frames 512
+ONSET computer at 301.384 raw 301.373 heard 301.426 frames 960
+ONSET computer at 301.425 raw 301.410 heard 301.467 frames 960
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=5190/91|duration=3.033333
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=2.922667
+format|duration=3.079563|size=129337
+[Parsed_astats_0 @ 0xb9d009140] Overall
+[Parsed_astats_0 @ 0xb9d009140] Peak level dB: -5.507436
+[Parsed_astats_0 @ 0xb9d009140] RMS level dB: -16.171502
+--- paused twice
+stream|codec_name=h264|width=1024|height=768|avg_frame_rate=6200/119|duration=5.950000
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=5.945000
+format|duration=5.950000|size=133984
+[Parsed_astats_0 @ 0xc8b02c540] Overall
+[Parsed_astats_0 @ 0xc8b02c540] Peak level dB: -5.658953
+[Parsed_astats_0 @ 0xc8b02c540] RMS level dB: -16.470022
+--- a window closed while it is recorded
+stream|codec_name=h264|width=500|height=332|avg_frame_rate=620/21|duration=5.223333
+stream|codec_name=aac|channels=2|avg_frame_rate=0/0|duration=5.223146
+format|duration=5.223333|size=41832
+[Parsed_astats_0 @ 0x773008e40] Overall
+[Parsed_astats_0 @ 0x773008e40] Peak level dB: -5.752727
+[Parsed_astats_0 @ 0x773008e40] RMS level dB: -15.662337
+{"event":"recorder.recording-started","fields":{"mode":"window","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.39.40.mov"}}
+{"event":"recorder.recording-saved","fields":{"bytes":41832,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.39.40.mov","seconds":4.895460208}}
+--- pictures
+.github/mactrial/drive.sh: line 41:  6965 Terminated: 15          PATH=/tmp/bin:$PATH $N --dir $R --include-bar 2>> $O/err.txt
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+.github/mactrial/drive.sh: line 43:  7173 Terminated: 15          PATH=/tmp/bin:$PATH $N --dir $R 2>> $O/err.txt
