@@ -31,7 +31,7 @@ impl Feed {
     /// What tells ffmpeg to take this as one of its inputs.
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub fn input(&self) -> Vec<String> {
-        vec!["-thread_queue_size".into(), "1024".into(), "-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string(), "-i".into(), format!("tcp://127.0.0.1:{}", self.port)]
+        vec!["-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string(), "-i".into(), format!("tcp://127.0.0.1:{}", self.port)]
     }
 }
 
@@ -236,6 +236,6 @@ mod tests {
         assert!(titled(0, "Everything") && titled(1, "Computer sound") && titled(2, "Microphone"));
         assert!(two.windows(2).any(|w| w == ["-disposition:a:0", "default"]) && two.windows(2).any(|w| w == ["-disposition:a:2", "0"]), "the mix is the one played");
         let feed = Feed { port: 4321, rate: 48000, channels: 2, stop: Default::default() };
-        assert_eq!(feed.input()[2..], ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:4321"]);
+        assert_eq!(feed.input()[..], ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:4321"]);
     }
 }
