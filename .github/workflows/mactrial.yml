@@ -25,7 +25,7 @@ jobs:
         run: |
           git clone -q https://github.com/neo-desk/toolkit /tmp/toolkit && cd /tmp/toolkit && git checkout -q 6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283
           CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target cargo build --release -p neo-cli
-      - run: swiftc -O .github/mactrial/ui.swift -o /tmp/ui && swiftc -O .github/mactrial/beeper.swift -o /tmp/beeper
+      - run: swiftc -O .github/mactrial/ui.swift -o /tmp/ui && swiftc -O .github/mactrial/beeper.swift -o /tmp/beeper && swiftc -O .github/mactrial/mic.swift -o /tmp/mic
       - run: bash .github/mactrial/drive.sh 2>&1 | tee /tmp/drive.txt
         timeout-minutes: 7
       - if: always()

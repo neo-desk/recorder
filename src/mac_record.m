@@ -66,6 +66,14 @@ static void hand_over(CMSampleBufferRef piece, CMTime at, neo_heard_fn heard, vo
                 both[i * 2] = left[i * step];
                 both[i * 2 + 1] = right[i * step];
             }
+            {   // Trial only: when each tone begins, by its times, and when that was heard of.
+                static NSMutableDictionary *quiet; static dispatch_once_t once; dispatch_once(&once, ^{ quiet = [NSMutableDictionary dictionary]; });
+                @synchronized(quiet) {
+                    id key = @((uintptr_t)context); double t0 = CMTimeGetSeconds(at); double since = quiet[key] ? [quiet[key] doubleValue] : 0;
+                    for (size_t i = 0; i < count; i++) { if (fabsf(both[i * 2]) > 0.1) { double t = t0 + i / RATE; if (t - since > 0.1) fprintf(stderr, "ONSET %s at %.3f raw %.3f heard %.3f frames %zu\n", said->mFormatFlags & kAudioFormatFlagIsNonInterleaved ? "computer" : "mic", t, CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(piece)), CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())), count); since = t; } }
+                    quiet[key] = @(since);
+                }
+            }
             heard(context, CMTimeGetSeconds(at), both, (int)count);
             free(both);
         }

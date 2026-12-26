@@ -12,7 +12,6 @@ let tone = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 9600)!; tone.frame
 for c in 0..<2 { for i in 0..<9600 { tone.floatChannelData![c][i] = 0.5 * sinf(2 * .pi * 1000 * Float(i) / 48000) } }
 do { try engine.start() } catch { print("engine: \(error)") }
 player.play()
-var beat = 0
 let start = CACurrentMediaTime() + 1
 for i in 0..<600 { player.scheduleBuffer(tone, at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: start + Double(i)))) }
 Timer.scheduledTimer(withTimeInterval: 0.004, repeats: true) { _ in
@@ -21,4 +20,5 @@ Timer.scheduledTimer(withTimeInterval: 0.004, repeats: true) { _ in
     let want: NSColor = white ? .white : .black
     if window.backgroundColor != want { window.backgroundColor = want; window.displayIfNeeded(); CATransaction.flush() }
 }
+try? "\(start)".write(toFile: "/tmp/beats.txt", atomically: true, encoding: .utf8)
 app.run()
