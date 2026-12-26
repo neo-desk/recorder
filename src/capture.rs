@@ -222,9 +222,8 @@ type Started = (Child, Vec<crate::sound::Feed>);
 
 /// Has ffmpeg take the sounds asked for as its next inputs, after the
 /// picture, and returns how many there are and whatever is to be kept
-/// while it runs. On Windows NeoCap takes them itself and hands them
-/// over, and on macOS what the computer is playing; elsewhere ffmpeg takes
-/// them from the system.
+/// while it runs. On Windows and macOS NeoCap takes them itself and hands
+/// them over; elsewhere ffmpeg takes them from the system.
 fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>, Vec<crate::sound::Feed>) {
     use crate::sound::Source;
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
@@ -258,14 +257,24 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
     }
     #[cfg(target_os = "macos")]
     {
-        if options.output_sound && let Ok(feed) = crate::sound::Feed::open(Source::Computer) {
-            cmd.args(queued()).args(feed.input());
-            feeds.push(feed);
-            sounds.push(Source::Computer);
+        use crate::sound::Feed;
+        // The screen's pictures come to ffmpeg timed by the system's clock.
+        // It is told to leave that be, and when by the same clock the sound
+        // began, or it would have both begin at once: up to half a second
+        // lies between them, more or less each time.
+        let since = crate::mac_record::now();
+        for source in [Source::Computer, Source::Microphone] {
+            let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
+            // One that cannot be had is done without; the recording is made all the same.
+            if wanted && let Ok(feed) = Feed::open(source, since) {
+                cmd.args(["-itsoffset", &format!("{since:.6}")]).args(queued()).args(feed.input());
+                feeds.push(feed);
+                sounds.push(source);
+            }
         }
-        if options.microphone {
-            cmd.args(queued()).args(["-f", "avfoundation", "-i", ":default"]);
-            sounds.push(Source::Microphone);
+        if !feeds.is_empty() {
+            // For the movie, whose time is to begin about at nothing all the same.
+            cmd.args(["-copyts", "-output_ts_offset", &format!("-{since:.6}")]);
         }
     }
     (sounds, feeds)

@@ -1,14 +1,13 @@
 //! Sound for a recording: what the computer is playing, and the microphone.
 //!
 //! Where ffmpeg can take sound from the system itself it is simply told
-//! to (PulseAudio and PipeWire on Linux, AVFoundation on macOS; see
-//! [`crate::capture`]). On Windows it cannot take what the computer is
+//! to (PulseAudio and PipeWire on Linux; see [`crate::capture`]). On Windows it cannot take what the computer is
 //! playing at all, so that is taken here, from the sound card's own
 //! output as it goes out (WASAPI loopback), and handed to ffmpeg over a
 //! socket on this computer as plain samples; the microphone goes the
 //! same way, so that the two are alike. Nor can it on macOS, where the
 //! computer's sound comes from ScreenCaptureKit (see `mac_record.rs`) and
-//! goes to ffmpeg by the same road.
+//! both go to ffmpeg by the same road.
 
 /// Where a sound comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,14 +88,16 @@ pub fn track_names(sounds: &[Source]) -> Vec<String> {
 
 #[cfg(target_os = "macos")]
 impl Feed {
-    /// Begins taking a sound. What there is of it before ffmpeg asks is not sent.
-    pub fn open(source: Source) -> Result<Self, String> {
+    /// Begins taking a sound, of which ffmpeg is given all from `since` on,
+    /// a time by [`crate::mac_record::now`], however long it is in asking.
+    pub fn open(source: Source, since: f64) -> Result<Self, String> {
         use std::io::Write;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
 
         let wrong = |e: std::io::Error| format!("{} could not be recorded: {e}", source.name());
         let mut sounds = crate::mac_record::Sounds::open(&[source], 5.0)?;
+        sounds.begin(since);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(wrong)?;
         let port = listener.local_addr().map_err(wrong)?.port();
         listener.set_nonblocking(true).map_err(wrong)?;
@@ -113,7 +114,6 @@ impl Feed {
             };
             let _ = socket.set_nonblocking(false);
             let _ = socket.set_nodelay(true);
-            sounds.begin(crate::mac_record::now());
             while !stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
                 let bytes: Vec<u8> = sounds.take().iter().flat_map(|s| s.to_le_bytes()).collect();

@@ -135,7 +135,7 @@ static BOOL begin(SCStream *stream, double patience, char *err, int errlen) {
 API_AVAILABLE(macos(13.0))
 static void end(SCStream *stream) {
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
-    [stream stopCaptureWithCompletionHandler:^(NSError *error) {
+    [stream stopCaptureWithCompletionHandler:^(__unused NSError *error) {
       // One that has stopped by itself says so here, which is as good.
       dispatch_semaphore_signal(answered);
     }];
@@ -433,25 +433,10 @@ API_AVAILABLE(macos(13.0))
     if (!CMTIME_IS_NUMERIC(at)) {
         return;
     }
-    if (!CMTIME_IS_NUMERIC(began)) {
-        if (!pictures.readyForMoreMediaData) {
-            return;
-        }
-        [writer startSessionAtSourceTime:at];
-        if (![pictures appendSampleBuffer:picture]) {
-            // The file has failed, which neo_movie_ended says.
-            return;
-        }
-        began = latest = at;
-    } else {
-        // One the encoder has no room for, or that comes behind a copy of
-        // the one before, is written by the next beat: there may be no other
-        // for as long as nothing on the screen changes.
-        owed = CMTIME_COMPARE_INLINE(at, <=, latest) || !pictures.readyForMoreMediaData || ![pictures appendSampleBuffer:picture];
-        if (!owed) {
-            latest = at;
-        }
-    }
+    // One the encoder has no room for, or that comes behind a copy of the
+    // one before, is written by the next beat: there may be no other for as
+    // long as nothing on the screen changes.
+    owed = CMTIME_IS_NUMERIC(latest) && CMTIME_COMPARE_INLINE(at, <=, latest) ? YES : ![self write:picture at:at];
     CFRetain(picture);
     if (shown != NULL) {
         CFRelease(shown);
@@ -459,17 +444,33 @@ API_AVAILABLE(macos(13.0))
     shown = picture;
 }
 
+// Writes a picture, the first of which begins the movie. Whether it was.
+- (BOOL)write:(CMSampleBufferRef)picture at:(CMTime)at {
+    if (!pictures.readyForMoreMediaData) {
+        return NO;
+    }
+    if (!CMTIME_IS_NUMERIC(began)) {
+        [writer startSessionAtSourceTime:at];
+        began = at;
+    }
+    if (![pictures appendSampleBuffer:picture]) {
+        // The file has failed, which neo_movie_ended says.
+        return NO;
+    }
+    latest = at;
+    return YES;
+}
+
 // Writes the latest picture once more, as of `at`: nothing is sent while
 // nothing on the screen changes, and the movie goes on all the same.
 - (void)hold:(CMTime)at {
-    if (shown == NULL || CMTIME_COMPARE_INLINE(at, <=, latest) || !pictures.readyForMoreMediaData) {
+    if (shown == NULL || (CMTIME_IS_NUMERIC(latest) && CMTIME_COMPARE_INLINE(at, <=, latest))) {
         return;
     }
     CMSampleTimingInfo when = {.duration = kCMTimeInvalid, .presentationTimeStamp = at, .decodeTimeStamp = kCMTimeInvalid};
     CMSampleBufferRef again = NULL;
     if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, shown, 1, &when, &again) == noErr && again != NULL) {
-        if ([pictures appendSampleBuffer:again]) {
-            latest = at;
+        if ([self write:again at:at]) {
             owed = NO;
         }
         CFRelease(again);
@@ -637,14 +638,15 @@ void *neo_movie_open(const neo_subject *what, const char *path, double patience,
             __weak NeoMovie *held = movie;
             dispatch_source_set_event_handler(movie->beat, ^{
               NeoMovie *movie = held;
-              if (movie == nil || movie->closing || !CMTIME_IS_NUMERIC(movie->latest)) {
+              if (movie == nil || movie->closing || movie->shown == NULL) {
                   return;
               }
               // A moment back, so as not to be ahead of a picture on its way.
               CMTime now = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMTimeMake(1, 5));
               if (movie->owed) {
                   // When it was shown, or as soon after the one before as can be.
-                  [movie hold:CMTimeMaximum(CMSampleBufferGetPresentationTimeStamp(movie->shown), CMTimeAdd(movie->latest, CMTimeMake(1, PICTURES)))];
+                  CMTime at = CMSampleBufferGetPresentationTimeStamp(movie->shown);
+                  [movie hold:CMTIME_IS_NUMERIC(movie->latest) ? CMTimeMaximum(at, CMTimeAdd(movie->latest, CMTimeMake(1, PICTURES))) : at];
               } else if (CMTimeGetSeconds(CMTimeSubtract(now, movie->latest)) > 0.5) {
                   [movie hold:now];
               }
@@ -761,7 +763,7 @@ int neo_movie_close(void *handle, double until, char *err, int errlen) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
             NeoMovie *movie = CFBridgingRelease(handle);
-            if (!CMTIME_IS_NUMERIC(movie->began)) {
+            if (!CMTIME_IS_NUMERIC(movie->latest)) {
                 [movie->writer cancelWriting];
                 set_error(err, errlen, movie->stopped ? said_of(movie->stopped) : @"macOS sent no picture");
                 return 1;
