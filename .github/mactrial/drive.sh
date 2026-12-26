@@ -23,21 +23,18 @@ rec() { # name seconds
 
 
 SwitchAudioSource -t output -s "BlackHole 2ch"; SwitchAudioSource -t input -s "BlackHole 2ch"
+F=$(which ffmpeg); mkdir -p /tmp/bin; printf '#!/bin/bash\necho "$(date +%%T) $$ $*" >> /tmp/ffmpeg.log\nexec %s "$@" 2>> /tmp/ffmpeg.log\n' $F > /tmp/bin/ffmpeg; chmod +x /tmp/bin/ffmpeg
+ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | head -12
+say 'ffmpeg by itself'; ffmpeg -y -loglevel error -f avfoundation -framerate 60 -capture_cursor 1 -i "Capture screen 0:none" -t 2 -c:v h264_videotoolbox -b:v 20M -pix_fmt yuv420p /tmp/alone.mp4 & F1=$!; sleep 6; kill -9 $F1 2>/dev/null; ls -la /tmp/alone.mp4
+PATH=/tmp/bin:$PATH $N --dir $R 2>$O/err.txt & A=$!
+sleep 4; $U esc; open /tmp/Beeper.app; sleep 8
+say 'the background recording'; find $TMPDIR -path '*neo-cap-replay*' | xargs ls -la; told recorder.save-replay; sleep 3; saved replay; cat /tmp/ffmpeg.log
 $NEO watch recorder > $O/events.txt 2>&1 & W=$!
-$N --dir $R 2>$O/err.txt & A=$!
-sleep 5; $U esc; kill $W; $NEO watch recorder > $O/events.txt 2>&1 & W=$!
-open /tmp/Beeper.app; sleep 9
-say 'the background recording'; told recorder.save-replay; sleep 2; saved replay; ls -la /tmp $TMPDIR | grep replay
 say computer sound; told recorder.computer-sound true; rec computer 5
-say 'both, the microphone hearing the same tone'; told recorder.microphone true; rec both 5
-say microphone alone; told recorder.computer-sound false; rec microphone 4
-told recorder.microphone false; told recorder.computer-sound true
-say paused twice; told recorder.record; sleep 2.5; told recorder.pause; sleep 1; told recorder.resume; sleep 2; told recorder.pause; sleep 1; told recorder.resume; sleep 2.5; told recorder.stop; saved paused
-say 'paused at once, before there is a picture'; told recorder.record; sleep .45; told recorder.pause; sleep 1; told recorder.resume; sleep 2; told recorder.stop; saved at-once
-say 'a window closed while it is recorded'; id=$($N --list-windows | awk -F'\t' '/Beeper/{print $1;exit}'); told recorder.mode window; told recorder.refresh; told recorder.choose-window $id; told recorder.record; sleep 3; pkill Beeper; sleep 4; saved closed; tail -2 $O/events.txt
-told recorder.mode screen
-say 'quit while it is being saved'; told recorder.record; sleep 3; told recorder.stop; told recorder.quit; sleep 1; pgrep -l neo-recorder; saved quit; ls -A $R
-say pictures; $N --dir $O --include-bar 2>>$O/err.txt & sleep 5; screencapture -x $O/pane.png; pkill neo-recorder; sleep 1
+say both; told recorder.microphone true; rec both 5
+told recorder.microphone false
+say 'a window closed while it is recorded'; id=$($N --list-windows | awk -F'\t' '/Beeper/{print $1;exit}'); told recorder.mode window; told recorder.refresh; told recorder.choose-window $id; told recorder.record; sleep 3; pkill Beeper; sleep 3; told recorder.stop; saved closed; tail -2 $O/events.txt
+told recorder.quit; sleep 1; pgrep -l neo-recorder; printf 'launch-at-startup = false\n' > $NEO_CONFIG_DIR/apps/neo-recorder.toml
 
 say 'as an app of its own, asking'
 L=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister; $L -f /tmp/NeoCap.app
@@ -49,11 +46,12 @@ S="/Library/Application Support/com.apple.TCC/TCC.db"; M="$HOME/Library/Applicat
 open -n /tmp/NeoCap.app --args --dir $R; sleep 3; told recorder.computer-sound true; told recorder.record; sleep 4; screencapture -x $O/perm-refused.png; tail -1 $O/events.txt; told recorder.quit; sleep 1; pkill neo-recorder
 osascript -e 'tell application "System Events" to click button "Deny" of window 1 of process "UserNotificationCenter"' 2>&1 | head -1
 grant kTCCServiceScreenCapture "$S"; sudo killall tccd; killall tccd; sleep 1
-open /tmp/Beeper.app; sleep 1
-say 'allowed the screen, and the microphone asked for'
-open -n /tmp/NeoCap.app --args --dir $R; sleep 4; screencapture -x $O/granted-0.png; told recorder.computer-sound true; told recorder.microphone true; told recorder.record; sleep 5; screencapture -x $O/granted-1.png; told recorder.stop; saved granted; tail -1 $O/events.txt; screencapture -x $O/granted-2.png; told recorder.quit; sleep 1; pkill neo-recorder
+killall UserNotificationCenter 2>/dev/null
+say 'allowed the screen; as it was before, with screencapture, then with the computer sound'
+open -n /tmp/NeoCap.app --args --dir $R; sleep 3; told recorder.record; sleep 4; screencapture -x $O/granted-0.png; told recorder.stop; saved granted-before
+told recorder.computer-sound true; told recorder.record; sleep 4; screencapture -x $O/granted-1.png; told recorder.stop; saved granted; tail -1 $O/events.txt; told recorder.quit; sleep 1; pkill neo-recorder
 say 'another build, signed the same way, as after an update'
 strip /tmp/NeoCap.app/Contents/MacOS/neo-recorder 2>/dev/null; codesign --force --deep --sign - --identifier org.neo.Recorder -r '=designated => identifier "org.neo.Recorder"' /tmp/NeoCap.app; codesign -dv /tmp/NeoCap.app 2>&1 | grep CDHash
 grant kTCCServiceMicrophone "$M"; killall tccd
 open -n /tmp/NeoCap.app --args --dir $R; sleep 4; told recorder.computer-sound true; told recorder.microphone true; told recorder.record; sleep 4; screencapture -x $O/updated.png; told recorder.stop; saved updated; told recorder.quit; sleep 1
-kill $W; cat $O/events.txt $O/err.txt; ls $O; exit 0
+kill $W; cat $O/err.txt; ls $O; exit 0
