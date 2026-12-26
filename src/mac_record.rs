@@ -153,8 +153,8 @@ pub struct Sounds {
     tried: Instant,
 }
 
-/// How long a sound may be in coming, in seconds: it is written this much
-/// after it was heard, so that what is late is still in its place.
+/// How long a sound may be in coming, in seconds: it is waited for this
+/// long, so that what is late is still in its place, and no longer.
 const LATE: f64 = 0.4;
 
 impl Sounds {
@@ -168,20 +168,20 @@ impl Sounds {
         Ok(Self { listening, to, from, mixer: Mixer::default(), tried: Instant::now() })
     }
 
-    /// Says when the picture began.
+    /// Says from when on it is wanted: from when the picture began.
     pub fn begin(&mut self, at: f64) {
         self.mixer.begin(at);
     }
 
-    /// Everything from where the last one ended until `until`.
-    fn until(&mut self, until: f64) -> Vec<f32> {
+    /// Puts in its place whatever has been heard.
+    fn take_in(&mut self) {
         for (source, at, samples) in self.from.try_iter() {
             self.mixer.hear(source, at, &samples);
         }
-        self.mixer.take(until)
     }
 
-    /// Everything since the last time, but for what may still be coming.
+    /// Everything since the last time, as far as every sound has come, or
+    /// all but the last moments where one has not.
     pub fn take(&mut self) -> Vec<f32> {
         // The computer's sound stops with the display it was asked for on,
         // when that is unplugged, or asleep: it is asked for again.
@@ -195,7 +195,10 @@ impl Sounds {
                 }
             }
         }
-        self.until(now() - LATE)
+        self.take_in();
+        let now = now();
+        let come = self.listening.iter().map(|l| self.mixer.come(l.ear.source).unwrap_or(0.0)).fold(now, f64::min);
+        self.mixer.take(come.max(now - LATE))
     }
 
     /// The rest, up to `until`, listening no more, and what went wrong with it.
@@ -206,7 +209,8 @@ impl Sounds {
         }
         let wrong = self.listening.iter().find_map(Listening::wrong);
         self.listening.clear();
-        (self.until(until), wrong)
+        self.take_in();
+        (self.mixer.take(until), wrong)
     }
 }
 

@@ -77,6 +77,11 @@ impl Mixer {
         }
     }
 
+    /// Until when `source` has been heard, once it has been.
+    pub fn come(&self, source: Source) -> Option<f64> {
+        Some(self.began? + self.next[source as usize]? as f64 / RATE as f64)
+    }
+
     /// Says when the picture began, which is where the sound begins too.
     pub fn begin(&mut self, at: f64) {
         self.began = Some(at);
@@ -172,6 +177,16 @@ mod tests {
         assert!(mixer.early.len() <= 501, "{}", mixer.early.len());
         mixer.begin(58.0);
         assert_eq!(mixer.take(60.0), level(0.5, SECOND * 2), "and what is wanted of it is there");
+    }
+
+    #[test]
+    fn it_knows_how_far_each_sound_has_come() {
+        let mut mixer = Mixer::default();
+        mixer.begin(10.0);
+        assert_eq!(mixer.come(Source::Computer), None);
+        mixer.hear(Source::Computer, 10.5, &level(0.5, SECOND));
+        mixer.hear(Source::Microphone, 10.0, &level(0.5, SECOND / 2));
+        assert_eq!((mixer.come(Source::Computer), mixer.come(Source::Microphone)), (Some(11.5), Some(10.5)));
     }
 
     #[test]
