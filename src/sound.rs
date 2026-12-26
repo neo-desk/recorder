@@ -23,6 +23,8 @@ pub struct Feed {
     port: u16,
     rate: u32,
     channels: u16,
+    /// Whether it says when each piece was heard (see [`crate::matroska`]).
+    timed: bool,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -30,7 +32,14 @@ impl Feed {
     /// What tells ffmpeg to take this as one of its inputs.
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub fn input(&self) -> Vec<String> {
-        vec!["-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string(), "-i".into(), format!("tcp://127.0.0.1:{}", self.port)]
+        let how = if self.timed {
+            // Timed by the same clock as the picture, ffmpeg's first input:
+            // that is where it is to go, and not at the picture's beginning.
+            ["-isync", "0", "-f", "matroska"].map(str::to_owned).to_vec()
+        } else {
+            vec!["-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string()]
+        };
+        [how, vec!["-i".into(), format!("tcp://127.0.0.1:{}", self.port)]].concat()
     }
 }
 
@@ -89,7 +98,8 @@ pub fn track_names(sounds: &[Source]) -> Vec<String> {
 #[cfg(target_os = "macos")]
 impl Feed {
     /// Begins taking a sound, of which ffmpeg is given all from `since` on,
-    /// a time by [`crate::mac_record::now`], however long it is in asking.
+    /// a time by [`crate::mac_record::now`], however long it is in asking,
+    /// and told when each piece was heard.
     pub fn open(source: Source, since: f64) -> Result<Self, String> {
         use std::io::Write;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,15 +124,22 @@ impl Feed {
             };
             let _ = socket.set_nonblocking(false);
             let _ = socket.set_nodelay(true);
+            if socket.write_all(&crate::matroska::header(crate::mix::RATE, crate::mix::CHANNELS as u16)).is_err() {
+                return;
+            }
+            let mut sent = 0;
             while !stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
-                let bytes: Vec<u8> = sounds.take().iter().flat_map(|s| s.to_le_bytes()).collect();
-                if !bytes.is_empty() && socket.write_all(&bytes).is_err() {
-                    break;
+                // A tenth of a second at a time, however much there is at first.
+                for samples in sounds.take().chunks(crate::mix::RATE as usize / 10 * crate::mix::CHANNELS) {
+                    if socket.write_all(&crate::matroska::piece(since + sent as f64 / crate::mix::RATE as f64, samples)).is_err() {
+                        return;
+                    }
+                    sent += samples.len() / crate::mix::CHANNELS;
                 }
             }
         });
-        Ok(Self { port, rate: crate::mix::RATE, channels: crate::mix::CHANNELS as u16, stop })
+        Ok(Self { port, rate: crate::mix::RATE, channels: crate::mix::CHANNELS as u16, timed: true, stop })
     }
 }
 
@@ -214,7 +231,7 @@ impl Feed {
                 sent += samples.len() as u64 / per;
             }
         });
-        Ok(Self { port, rate, channels, stop })
+        Ok(Self { port, rate, channels, timed: false, stop })
     }
 }
 
@@ -235,7 +252,9 @@ mod tests {
         let titled = |i: usize, name: &str| two.windows(2).any(|w| w[0] == format!("-metadata:s:a:{i}") && w[1] == format!("title={name}"));
         assert!(titled(0, "Everything") && titled(1, "Computer sound") && titled(2, "Microphone"));
         assert!(two.windows(2).any(|w| w == ["-disposition:a:0", "default"]) && two.windows(2).any(|w| w == ["-disposition:a:2", "0"]), "the mix is the one played");
-        let feed = Feed { port: 4321, rate: 48000, channels: 2, stop: Default::default() };
+        let mut feed = Feed { port: 4321, rate: 48000, channels: 2, timed: false, stop: Default::default() };
         assert_eq!(feed.input()[..], ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:4321"]);
+        feed.timed = true;
+        assert_eq!(feed.input()[..], ["-isync", "0", "-f", "matroska", "-i", "tcp://127.0.0.1:4321"], "placed by when it was heard");
     }
 }

@@ -258,23 +258,18 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
     #[cfg(target_os = "macos")]
     {
         use crate::sound::Feed;
-        // The screen's pictures come to ffmpeg timed by the system's clock.
-        // It is told to leave that be, and when by the same clock the sound
-        // began, or it would have both begin at once: up to half a second
-        // lies between them, more or less each time.
+        // The screen's pictures come to ffmpeg timed by the system's clock,
+        // and so does the sound: up to half a second lies between where the
+        // two begin, more or less each time.
         let since = crate::mac_record::now();
         for source in [Source::Computer, Source::Microphone] {
             let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
             // One that cannot be had is done without; the recording is made all the same.
             if wanted && let Ok(feed) = Feed::open(source, since) {
-                cmd.args(["-itsoffset", &format!("{since:.6}")]).args(queued()).args(feed.input());
+                cmd.args(queued()).args(feed.input());
                 feeds.push(feed);
                 sounds.push(source);
             }
-        }
-        if !feeds.is_empty() {
-            // For the movie, whose time is to begin about at nothing all the same.
-            cmd.args(["-copyts", "-output_ts_offset", &format!("-{since:.6}")]);
         }
     }
     (sounds, feeds)

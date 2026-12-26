@@ -47,6 +47,8 @@ mod displays;
 mod hotkeys;
 mod identify;
 mod library;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod matroska;
 #[cfg(target_os = "macos")]
 mod mac_record;
 mod media;
