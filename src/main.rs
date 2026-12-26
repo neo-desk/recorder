@@ -12,7 +12,7 @@
 //! it); `--list-windows` prints the windows there are, a line to each:
 //! number, process, app and title, with tabs between. `--record` starts
 //! straight away, `--screenshot` takes a screenshot instead, `--for SECONDS` stops by itself, `--mic` records the
-//! microphone, `--sound` records the computer's sound (Linux), `--gif` saves a GIF instead of a movie, and `--include-bar`
+//! microphone, `--sound` records the computer's sound, `--gif` saves a GIF instead of a movie, and `--include-bar`
 //! lets the recording bar appear in the recording. `--hidden` starts in the
 //! tray without showing the window, which is how it starts at login.
 //!
@@ -47,7 +47,11 @@ mod displays;
 mod hotkeys;
 mod identify;
 mod library;
+#[cfg(target_os = "macos")]
+mod mac_record;
 mod media;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mix;
 mod pane;
 mod pane_state;
 mod sound;
@@ -173,6 +177,8 @@ struct Recorder {
     /// The inputs and outputs there are, as last listed.
     inputs: Vec<audio::Device>,
     outputs: Vec<audio::Device>,
+    /// Why the computer's sound cannot be recorded here, if it cannot.
+    sound_refused: Option<&'static str>,
     /// The device menu that is open, and the field it hangs from.
     device_menu: Option<(Side, Rect)>,
     /// The window's content area on the screen, for Area mode.
@@ -562,6 +568,7 @@ impl Recorder {
             env: Env::default(),
             inputs: audio::devices(Side::Input),
             outputs: audio::devices(Side::Output),
+            sound_refused: audio::output_refused(),
             device_menu: None,
             frame: Rect::ZERO,
             screen: Rect::ZERO,
@@ -712,6 +719,33 @@ impl Recorder {
         };
         let x = (cx - BAR.w * 0.5).clamp(s.x + 8.0, (s.right() - BAR.w - 8.0).max(s.x + 8.0));
         Point::new(x.round(), y.round())
+    }
+
+    /// How to record, as the choices stand.
+    fn options(&self) -> Options {
+        Options {
+            show_clicks: self.choices.show_clicks,
+            // A GIF has no sound, so there is no point recording any.
+            microphone: self.choices.microphone && !self.choices.gif,
+            // A device that has been unplugged gives way to the default.
+            input: audio::resolve(self.choices.input.as_deref(), &self.inputs).map(str::to_string),
+            output_sound: self.choices.output_sound && !self.choices.gif && self.sound_refused.is_none(),
+            output: audio::resolve(self.choices.output.as_deref(), &self.outputs).map(str::to_string),
+            scale: self.scale,
+            // The display NeoCap is on is the one recorded, where there are several.
+            on: self.here(),
+            show_us: self.include_bar,
+        }
+    }
+
+    /// The switch for the computer's own sound, which is `on` for a recording
+    /// or for the background one: how it stands, what turns it over, if it
+    /// can be turned, and what is said under it.
+    fn sound_offered(&self, on: bool, f: fn(bool) -> Msg) -> pane::Offered {
+        match self.sound_refused {
+            Some(why) => (false, None, Some(why)),
+            None => (on, Some(f), None),
+        }
     }
 
     fn busy(&self) -> bool {
@@ -1212,19 +1246,8 @@ impl Recorder {
             Msg::Begin => {
                 let Phase::Starting(target) = self.phase.clone() else { return };
                 let name = format!("Neo Recording {}.{}", chrono::Local::now().format("%Y-%m-%d at %H.%M.%S"), capture::EXTENSION);
-                // A GIF has no sound, so there is no point recording any.
                 self.list_devices();
-                let options = Options {
-                    show_clicks: self.choices.show_clicks,
-                    microphone: self.choices.microphone && !self.choices.gif,
-                    // A device that has been unplugged gives way to the default.
-                    input: audio::resolve(self.choices.input.as_deref(), &self.inputs).map(str::to_string),
-                    output_sound: self.choices.output_sound && !self.choices.gif && audio::OUTPUT,
-                    output: audio::resolve(self.choices.output.as_deref(), &self.outputs).map(str::to_string),
-                    scale: self.scale,
-                    // The display NeoCap is on is the one recorded, where there are several.
-                    on: self.here(),
-                };
+                let options = self.options();
                 let path = self.dir.join(name);
                 #[cfg(target_os = "macos")]
                 let target = if self.pane { target.on_display(self.screen) } else { target };
@@ -1652,10 +1675,12 @@ impl Recorder {
             let note = if self.choices.gif { "GIFs have no sound." } else { "Sound from the default input." };
             options = options.push(option("Record microphone", note.into(), self.choices.microphone && !self.choices.gif, Msg::Microphone));
         }
-        if audio::OUTPUT && !audio::CHOOSE {
-            let note = if self.choices.gif { "GIFs have no sound." } else { "What the computer is playing." };
-            options = options.push(option("Record computer sound", note.into(), self.choices.output_sound && !self.choices.gif, Msg::OutputSound));
-        } else if audio::OUTPUT {
+        if !audio::CHOOSE {
+            let (on, turned, refused) = self.sound_offered(self.choices.output_sound && !self.choices.gif, Msg::OutputSound);
+            let note = refused.unwrap_or(if self.choices.gif { "GIFs have no sound." } else { "What the computer is playing." });
+            let label = column().spacing(1.0).width(Length::Fill).push(text("Record computer sound")).push(text(note).role(TextRole::Caption).tone(Tone::Muted));
+            options = options.push(row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(pane::toggle_of(on, turned)));
+        } else {
             let note = if self.choices.gif {
                 "GIFs have no sound."
             } else if self.choices.microphone && self.choices.output_sound && std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -2664,6 +2689,30 @@ mod tests {
         assert!(with(&h, |r| r.device_menu().is_some()));
         send(&mut h, Msg::CloseDevices);
         assert!(with(&h, |r| r.device_menu.is_none() && r.device_menu().is_none()));
+    }
+
+    #[test]
+    fn where_the_computers_sound_cannot_be_recorded_the_switch_says_why_and_stays_off() {
+        let mut r = recorder();
+        r.sound_refused = None;
+        r.choices.output_sound = true;
+        let (on, turns, note) = r.sound_offered(true, Msg::OutputSound);
+        assert!(on && turns.is_some() && note.is_none());
+        assert!(r.options().output_sound);
+        r.sound_refused = Some("Needs macOS 13 or newer.");
+        let (on, turns, note) = r.sound_offered(true, Msg::OutputSound);
+        assert!(!on && turns.is_none(), "off, and not to be turned on");
+        assert_eq!(note, Some("Needs macOS 13 or newer."));
+        assert!(!r.options().output_sound, "nor is it asked for, whatever the settings say");
+    }
+
+    #[test]
+    fn a_gif_is_recorded_without_any_sound() {
+        let mut r = recorder();
+        (r.choices.output_sound, r.choices.microphone, r.sound_refused) = (true, true, None);
+        assert!(r.options().output_sound && r.options().microphone);
+        r.choices.gif = true;
+        assert!(!r.options().output_sound && !r.options().microphone);
     }
 
     #[test]

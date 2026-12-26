@@ -6,10 +6,11 @@
 //! playing at all, so that is taken here, from the sound card's own
 //! output as it goes out (WASAPI loopback), and handed to ffmpeg over a
 //! socket on this computer as plain samples; the microphone goes the
-//! same way, so that the two are alike.
+//! same way, so that the two are alike. Nor can it on macOS, where the
+//! computer's sound comes from ScreenCaptureKit (see `mac_record.rs`) and
+//! goes to ffmpeg by the same road.
 
 /// Where a sound comes from.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// What the computer is playing.
@@ -18,7 +19,7 @@ pub enum Source {
 }
 
 /// A sound being handed to ffmpeg for as long as this is kept.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub struct Feed {
     port: u16,
     rate: u32,
@@ -28,7 +29,7 @@ pub struct Feed {
 
 impl Feed {
     /// What tells ffmpeg to take this as one of its inputs.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub fn input(&self) -> Vec<String> {
         vec!["-thread_queue_size".into(), "1024".into(), "-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string(), "-i".into(), format!("tcp://127.0.0.1:{}", self.port)]
     }
@@ -84,6 +85,45 @@ pub fn track_names(sounds: &[Source]) -> Vec<String> {
             [named.clone(), format!("title={name}"), named, format!("handler_name={name}"), format!("-disposition:a:{i}"), (if i == 0 { "default" } else { "0" }).to_owned()]
         })
         .collect()
+}
+
+#[cfg(target_os = "macos")]
+impl Feed {
+    /// Begins taking a sound. What there is of it before ffmpeg asks is not sent.
+    pub fn open(source: Source) -> Result<Self, String> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let wrong = |e: std::io::Error| format!("{} could not be recorded: {e}", source.name());
+        let mut sounds = crate::mac_record::Sounds::open(&[source])?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(wrong)?;
+        let port = listener.local_addr().map_err(wrong)?.port();
+        listener.set_nonblocking(true).map_err(wrong)?;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            // Until ffmpeg comes for it, or the recording is over before it has.
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !stopped.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(5)),
+                    Err(_) => return,
+                }
+            };
+            let _ = socket.set_nonblocking(false);
+            let _ = socket.set_nodelay(true);
+            sounds.begin(crate::mac_record::now());
+            while !stopped.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+                let bytes: Vec<u8> = sounds.take().iter().flat_map(|s| s.to_le_bytes()).collect();
+                if !bytes.is_empty() && socket.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { port, rate: crate::mix::RATE, channels: crate::mix::CHANNELS as u16, stop })
+    }
 }
 
 #[cfg(windows)]

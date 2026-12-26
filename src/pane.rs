@@ -281,11 +281,28 @@ impl Widget<Msg> for Overlay {
 
 /// A switch with what it is for beside it.
 fn switch(title: &str, note: String, on: bool, f: fn(bool) -> Msg) -> Element<Msg> {
+    switch_of(title, note, on, Some(f))
+}
+
+/// The same, which with nothing to turn it over only shows how it stands.
+fn switch_of(title: &str, note: String, on: bool, turned: Option<fn(bool) -> Msg>) -> Element<Msg> {
     let mut label = column().spacing(1.0).width(Length::Fill).push(text(title));
     if !note.is_empty() {
         label = label.push(text(note).role(TextRole::Caption).tone(Tone::Muted).width(Length::Fill));
     }
-    row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(toggle(on, f)).into()
+    row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(toggle_of(on, turned)).into()
+}
+
+/// A switch as it is to be shown: how it stands, what turns it over, if it
+/// can be turned, and why it cannot, to be said under it.
+pub type Offered = (bool, Option<fn(bool) -> Msg>, Option<&'static str>);
+
+/// A switch that `turned` is told of, or with none, one that cannot be turned.
+pub fn toggle_of(on: bool, turned: Option<fn(bool) -> Msg>) -> Toggle<Msg> {
+    match turned {
+        Some(f) => toggle(on, f),
+        None => Toggle::new(on),
+    }
 }
 
 fn heading(title: &str) -> Element<Msg> {
@@ -359,11 +376,9 @@ impl Recorder {
         };
         col = col.push(row().spacing(10.0).width(Length::Fill).push(act(icons::VIDEO, "Record", self.intent == Intent::Record, Msg::Record)).push(act(icons::CAMERA, "Screenshot", self.intent == Intent::Screenshot, Msg::Screenshot)));
         if capture::MICROPHONE {
-            col = col.push(self.sound_switch("Record microphone", self.choices.microphone, Msg::Microphone, Side::Input));
+            col = col.push(self.sound_switch("Record microphone", (self.choices.microphone, Some(Msg::Microphone), None), Side::Input));
         }
-        if audio::OUTPUT {
-            col = col.push(self.sound_switch("Record computer sound", self.choices.output_sound, Msg::OutputSound, Side::Output));
-        }
+        col = col.push(self.sound_switch("Record computer sound", self.sound_offered(self.choices.output_sound, Msg::OutputSound), Side::Output));
         if capture::can_replay() {
             col = col.push(self.replay_card());
         }
@@ -377,17 +392,19 @@ impl Recorder {
     }
 
     /// A sound to record, with the device it is taken from where one can be chosen.
-    fn sound_switch(&self, title: &str, on: bool, f: fn(bool) -> Msg, side: Side) -> Element<Msg> {
+    /// `offered` is how it stands, what turns it over, and why it cannot be, as
+    /// [`Recorder::sound_offered`] gives them.
+    fn sound_switch(&self, title: &str, (on, turned, refused): Offered, side: Side) -> Element<Msg> {
         let gif = self.choices.gif;
         let mut label = column().spacing(1.0).width(Length::Fill).push(text(title));
-        if gif {
-            label = label.push(text("GIFs have no sound.").role(TextRole::Caption).tone(Tone::Muted).width(Length::Fill));
+        if let Some(note) = refused.or(gif.then_some("GIFs have no sound.")) {
+            label = label.push(text(note).role(TextRole::Caption).tone(Tone::Muted).width(Length::Fill));
         }
         let mut line = row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label);
         if audio::CHOOSE {
             line = line.push(self.device_field(side));
         }
-        line.push(toggle(on && !gif, f)).into()
+        line.push(toggle_of(on && !gif, turned)).into()
     }
 
     /// What has just happened, when NeoShell has not been there to say it.
@@ -529,9 +546,8 @@ impl Recorder {
                 col = col.push(segmented(names, chosen, move |i| Msg::ReplayOn(if i >= many { -1 } else { i as i32 + 1 })));
             }
             // Its own sounds, apart from a recording's.
-            if audio::OUTPUT {
-                col = col.push(switch("Keeps computer sound", String::new(), self.choices.replay.output_sound, Msg::ReplayOutputSound));
-            }
+            let (on, turned, refused) = self.sound_offered(self.choices.replay.output_sound, Msg::ReplayOutputSound);
+            col = col.push(switch_of("Keeps computer sound", refused.unwrap_or_default().into(), on, turned));
             if capture::MICROPHONE {
                 col = col.push(switch("Keeps the microphone", String::new(), self.choices.replay.microphone, Msg::ReplayMicrophone));
             }

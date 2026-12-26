@@ -3,7 +3,9 @@
 //! Recording is done by a helper program so this example needs no video
 //! encoder of its own:
 //!
-//! - macOS: `screencapture`, which ships with the system.
+//! - macOS: `screencapture`, which ships with the system. It cannot take
+//!   what the computer is playing, so with that wanted NeoCap records by
+//!   itself; see `mac_record.rs`.
 //! - Linux: `wf-recorder` on wlroots Wayland compositors, `ffmpeg` on X11.
 //! - Windows: `ffmpeg`, taking the screen from the graphics card as it
 //!   has it (Desktop Duplication) and encoding it there too, with
@@ -69,6 +71,9 @@ pub struct Options {
     /// A point on the display to record, in physical pixels, where there
     /// is more than one and the whole of one is wanted.
     pub on: Option<(i32, i32)>,
+    /// Let NeoCap's own windows be seen in it. Asked only of a recording
+    /// NeoCap makes itself; elsewhere the windows say so themselves.
+    pub show_us: bool,
 }
 
 /// A recording in progress. Pausing ends the current part and resuming
@@ -80,13 +85,45 @@ pub struct Session {
     final_path: PathBuf,
     parts: Vec<PathBuf>,
     /// The recorder running now. `None` while paused.
-    child: Option<Child>,
+    running: Option<Running>,
     /// The sounds being handed to it, where NeoCap takes them itself.
     sound: Vec<crate::sound::Feed>,
     /// Recorders told to finish whose files may still be closing.
-    stopping: Vec<Child>,
+    stopping: Vec<Running>,
     recorded: Duration,
     since: Option<Instant>,
+}
+
+/// What is doing the recording.
+enum Running {
+    /// A helper program.
+    Program(Child),
+    /// NeoCap itself.
+    #[cfg(target_os = "macos")]
+    Here(crate::mac_record::Recording),
+}
+
+impl Running {
+    /// Tells it to finish its file. Returns at once.
+    fn interrupt(&mut self) {
+        match self {
+            Running::Program(child) => interrupt(child),
+            #[cfg(target_os = "macos")]
+            Running::Here(recording) => recording.interrupt(),
+        }
+    }
+
+    /// Waits until it has, and says what went wrong, where it is known.
+    fn wait(self) -> Result<(), String> {
+        match self {
+            Running::Program(child) => {
+                wait(child);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Running::Here(recording) => recording.wait(),
+        }
+    }
 }
 
 /// A finished recording.
@@ -165,11 +202,11 @@ type Started = (Child, Vec<crate::sound::Feed>);
 /// Has ffmpeg take the sounds asked for as its next inputs, after the
 /// picture, and returns how many there are and whatever is to be kept
 /// while it runs. On Windows NeoCap takes them itself and hands them
-/// over; elsewhere ffmpeg takes them from the system.
-#[cfg_attr(target_os = "macos", allow(unused_variables, unused_mut))]
+/// over, and on macOS what the computer is playing; elsewhere ffmpeg takes
+/// them from the system.
 fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>, Vec<crate::sound::Feed>) {
     use crate::sound::Source;
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut feeds: Vec<crate::sound::Feed> = vec![];
     let mut sounds = vec![];
     #[cfg(windows)]
@@ -199,9 +236,16 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
         }
     }
     #[cfg(target_os = "macos")]
-    if options.microphone {
-        cmd.args(["-thread_queue_size", "1024", "-f", "avfoundation", "-i", ":default"]);
-        sounds.push(Source::Microphone);
+    {
+        if options.output_sound && let Ok(feed) = crate::sound::Feed::open(Source::Computer) {
+            cmd.args(feed.input());
+            feeds.push(feed);
+            sounds.push(Source::Computer);
+        }
+        if options.microphone {
+            cmd.args(["-thread_queue_size", "1024", "-f", "avfoundation", "-i", ":default"]);
+            sounds.push(Source::Microphone);
+        }
     }
     (sounds, feeds)
 }
@@ -1072,7 +1116,7 @@ pub fn read_png(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
 /// Whether this platform's recorder can record the microphone.
 pub const MICROPHONE: bool = true;
 
-fn permission_hint() -> &'static str {
+pub fn permission_hint() -> &'static str {
     if cfg!(target_os = "macos") { "Allow this app under System Settings › Privacy & Security › Screen & System Audio Recording, then try again." } else { "Check that screen recording is allowed for this session." }
 }
 
@@ -1110,6 +1154,21 @@ fn wait(mut child: Child) {
     }
 }
 
+/// Begins one part of a recording at `path`.
+fn begin(target: &Target, options: &Options, path: &Path) -> Result<(Running, Vec<crate::sound::Feed>), String> {
+    #[cfg(target_os = "macos")]
+    if options.output_sound {
+        return Ok((Running::Here(crate::mac_record::Recording::start(target, options, path)?), vec![]));
+    }
+    let (mut child, sound) = command(target, options, path)?;
+    // A recorder that cannot start, for lack of permission say, exits at once.
+    std::thread::sleep(Duration::from_millis(250));
+    if let Ok(Some(status)) = child.try_wait() {
+        return Err(format!("The recorder stopped as soon as it started ({status}). {}", permission_hint()));
+    }
+    Ok((Running::Program(child), sound))
+}
+
 impl Session {
     /// Starts recording `target`. The result is saved at `final_path`, or
     /// beside it as a GIF.
@@ -1117,7 +1176,7 @@ impl Session {
         if let Some(dir) = final_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
         }
-        let mut session = Self { target, options, final_path, parts: vec![], child: None, sound: vec![], stopping: vec![], recorded: Duration::ZERO, since: None };
+        let mut session = Self { target, options, final_path, parts: vec![], running: None, sound: vec![], stopping: vec![], recorded: Duration::ZERO, since: None };
         session.begin_part()?;
         Ok(session)
     }
@@ -1130,35 +1189,30 @@ impl Session {
 
     fn begin_part(&mut self) -> Result<(), String> {
         // Two recorders must not run at once.
-        for child in self.stopping.drain(..) {
-            wait(child);
+        for before in self.stopping.drain(..) {
+            before.wait()?;
         }
         let path = self.part_path(&format!("part {}", self.parts.len() + 1));
-        let (mut child, sound) = command(&self.target, &self.options, &path)?;
-        // A recorder that cannot start, for lack of permission say, exits at once.
-        std::thread::sleep(Duration::from_millis(250));
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("The recorder stopped as soon as it started ({status}). {}", permission_hint()));
-        }
+        let (running, sound) = begin(&self.target, &self.options, &path)?;
         self.parts.push(path);
-        self.child = Some(child);
+        self.running = Some(running);
         self.sound = sound;
         self.since = Some(Instant::now());
         Ok(())
     }
 
     pub fn paused(&self) -> bool {
-        self.child.is_none()
+        self.running.is_none()
     }
 
     /// Stops recording until [`resume`](Self::resume). Returns at once; the
     /// part's file finishes closing in the background.
     pub fn pause(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(mut running) = self.running.take() {
             self.recorded += self.since.take().map_or(Duration::ZERO, |s| s.elapsed());
-            interrupt(&mut child);
+            running.interrupt();
             self.sound.clear();
-            self.stopping.push(child);
+            self.stopping.push(running);
         }
     }
 
@@ -1171,8 +1225,9 @@ impl Session {
     /// main thread.
     pub fn finish(mut self, as_gif: bool) -> Result<Saved, String> {
         self.pause();
-        for child in self.stopping.drain(..) {
-            wait(child);
+        let mut wrong = None;
+        for before in self.stopping.drain(..) {
+            wrong = before.wait().err().or(wrong);
         }
         let parts: Vec<PathBuf> = self.parts.iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)).cloned().collect();
         let cleanup = |paths: &[PathBuf]| {
@@ -1182,7 +1237,7 @@ impl Session {
         };
         if parts.is_empty() {
             cleanup(&self.parts);
-            return Err(format!("The recorder did not save a file. {}", permission_hint()));
+            return Err(wrong.unwrap_or_else(|| format!("The recorder did not save a file. {}", permission_hint())));
         }
         // One movie, whether or not the recording was paused.
         let movie = if parts.len() == 1 {
@@ -1216,8 +1271,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // Never leave a recorder running after the session is gone.
-        if let Some(mut child) = self.child.take() {
-            interrupt(&mut child);
+        if let Some(mut running) = self.running.take() {
+            running.interrupt();
         }
     }
 }
