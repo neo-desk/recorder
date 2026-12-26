@@ -159,6 +159,12 @@ enum Phase {
     Failed(String),
 }
 
+/// What a restart waits for in `phase`, if anything: while a recording is
+/// made or saved, restarting would lose it. It reads after "restarts once".
+fn restart_hold(phase: &Phase) -> Option<&'static str> {
+    matches!(phase, Phase::Starting(_) | Phase::Recording | Phase::Saving).then_some("the recording is saved")
+}
+
 struct Recorder {
     /// NeoCap shows itself as a pane that slides in over the screen (see
     /// `pane`), as it does on Windows, and not as a window: `look` in its
@@ -1128,7 +1134,7 @@ impl Recorder {
         self.settle();
         // While a recording is made or saved, restarting NeoCap would lose
         // it: an update's restart, asked here or from NeoToolbox, waits.
-        neo_desktop::update::hold_restart(matches!(self.phase, Phase::Starting(_) | Phase::Recording | Phase::Saving).then_some("the recording"));
+        neo_desktop::update::hold_restart(restart_hold(&self.phase));
         if let (Phase::Failed(e), false, false) = (&self.phase, failed, polled) {
             self.say("failed", json!({ "error": e }));
         }
@@ -2688,6 +2694,19 @@ mod tests {
 
     fn send(h: &mut H, m: Msg) {
         h.app_mut().send(m);
+    }
+
+    /// What holds a restart reads after "restarts once", in NeoCap's
+    /// settings and NeoToolbox: only while a recording is made or saved.
+    #[test]
+    fn a_restart_waits_until_the_recording_is_saved() {
+        let saved = capture::Saved { path: PathBuf::from("a.mp4"), bytes: 1, length: Duration::from_secs(1) };
+        for phase in [Phase::Starting(capture::Target::Screen), Phase::Recording, Phase::Saving] {
+            assert_eq!(restart_hold(&phase), Some("the recording is saved"), "{phase:?}");
+        }
+        for phase in [Phase::Idle, Phase::Shooting(capture::Target::Screen), Phase::Picking, Phase::Flash(saved.clone()), Phase::Done(saved), Phase::Failed("no".into())] {
+            assert_eq!(restart_hold(&phase), None, "{phase:?}");
+        }
     }
 
     fn with<T>(h: &H, f: impl FnOnce(&Recorder) -> T) -> T {
