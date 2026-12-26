@@ -40,6 +40,16 @@ pub enum Target {
     Area(Rect),
 }
 
+impl Target {
+    /// This, where all of the screen is asked for, as the display NeoCap is
+    /// on, `display` in points. For macOS, which takes the main one, the one
+    /// whose corner everything is counted from, unless told otherwise.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn on_display(self, display: Rect) -> Self {
+        if self == Target::Screen && display.w > 0.0 && (display.x, display.y) != (0.0, 0.0) { Target::Area(display) } else { self }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     /// Draw a ring around mouse clicks, where the recorder supports it.
@@ -89,6 +99,15 @@ pub struct Saved {
 
 /// The file extension the platform's recorder writes.
 pub const EXTENSION: &str = if cfg!(target_os = "macos") { "mov" } else { "mp4" };
+
+/// How ffmpeg is come by, for whoever has none.
+const INSTALL_FFMPEG: &str = if cfg!(windows) {
+    "Install it, for example with `winget install ffmpeg`."
+} else if cfg!(target_os = "macos") {
+    "Install it, for example with `brew install ffmpeg`."
+} else {
+    "Install it with your package manager."
+};
 
 fn spawn(mut cmd: Command, what: &str, install: &str) -> Result<Child, String> {
     let child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
@@ -593,7 +612,7 @@ impl Replay {
             // One piece more than is kept, and the one being written.
             let pieces = minutes.max(1) * 60 / PIECE + 2;
             cmd.args(["-f", "segment", "-segment_time", &PIECE.to_string(), "-segment_wrap", &pieces.to_string(), "-segment_format", "mpegts", "-reset_timestamps", "1", "-flush_packets", "1"]).arg(dir.join("piece-%04d.ts"));
-            let mut child = spawn(cmd, "ffmpeg", "It is what Neo records with; `cargo xtask deps` installs it.")?;
+            let mut child = spawn(cmd, "ffmpeg", INSTALL_FFMPEG)?;
             std::thread::sleep(Duration::from_millis(250));
             if let Ok(Some(status)) = child.try_wait() {
                 return Err(format!("The background recording stopped as soon as it started ({status}). {}", permission_hint()));
@@ -851,8 +870,8 @@ pub struct Still {
     /// Straight-alpha RGBA, top row first.
     pub rgba: Vec<u8>,
     /// Where on the desktop its corner is, in points: nothing where it is
-    /// of the main display from its very corner; on Windows the corner of
-    /// the display it was taken of, which with two is not always that.
+    /// of the main display from its very corner; on Windows and macOS the corner
+    /// of the display it was taken of, which with two is not always that.
     pub corner: (f32, f32),
 }
 
@@ -864,7 +883,7 @@ pub struct Still {
 /// `scale` its pixels to a point. On Windows the picture is of that
 /// display alone, read straight from the screen and kept only in memory:
 /// with two displays the system's "whole screen" is both side by side.
-/// Elsewhere it is of the main display, in the file.
+/// On macOS it is of that display too, in the file; elsewhere of all there is.
 #[cfg_attr(not(windows), allow(unused_variables))]
 pub fn still(file: &Path, screen: Rect, scale: f32) -> Result<Still, String> {
     #[cfg(windows)]
@@ -874,11 +893,12 @@ pub fn still(file: &Path, screen: Rect, scale: f32) -> Result<Still, String> {
         let rgba = grab(x, y, w, h)?;
         return Ok(Still { file: file.to_path_buf(), width: w as u32, height: h as u32, rgba, corner: (screen.x, screen.y) });
     }
-    screenshot(&Target::Screen, Options::default(), file)?;
+    let (target, corner) = if cfg!(target_os = "macos") { (Target::Screen.on_display(screen), (screen.x, screen.y)) } else { (Target::Screen, (0.0, 0.0)) };
+    screenshot(&target, Options::default(), file)?;
     let (width, height, rgba) = read_png(file).inspect_err(|_| {
         let _ = std::fs::remove_file(file);
     })?;
-    Ok(Still { file: file.to_path_buf(), width: width as u32, height: height as u32, rgba, corner: (0.0, 0.0) })
+    Ok(Still { file: file.to_path_buf(), width: width as u32, height: height as u32, rgba, corner })
 }
 
 /// Saves the part of a still at `x`, `y` that is `w` by `h`, all in the
@@ -1377,6 +1397,16 @@ fn imp_windows() -> Vec<WindowInfo> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_of_a_second_display_is_taken_as_an_area() {
+        use super::Target;
+        let (first, second) = (neo::Rect::new(0.0, 0.0, 1512.0, 982.0), neo::Rect::new(1512.0, -100.0, 1920.0, 1080.0));
+        assert_eq!(Target::Screen.on_display(first), Target::Screen);
+        assert_eq!(Target::Screen.on_display(second), Target::Area(second));
+        assert_eq!(Target::Screen.on_display(neo::Rect::ZERO), Target::Screen, "before it is known");
+        assert_eq!(Target::Area(first).on_display(second), Target::Area(first));
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_chosen_devices_are_recorded_microphone_first() {

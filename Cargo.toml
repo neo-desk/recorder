@@ -23,6 +23,8 @@ serde_json = "1.0.151"
 tray-icon = { version = "0.26", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Which display the pointer is on, and what the desktop's panels leave of it.
+x11rb = { version = "0.13", features = ["randr"] }
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -48,7 +50,7 @@ resolver = "3"
 members = ["xtask"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/neo-desk/recorder"
@@ -57,11 +59,11 @@ repository = "https://github.com/neo-desk/recorder"
 # once the toolkit has one).
 # To work on both side by side, see `.cargo/local.toml.example`.
 [workspace.dependencies]
-neo = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
-neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
-neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
-neo-video = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
-neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
-neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "a53c478ce9eb2b129033553271375729a444a346" }
-armature-render = { git = "https://github.com/mcdearman/armature", rev = "5b5d5ddea4a24aaa680a7d40f41d91f6858bd95b" }
-armature = { git = "https://github.com/mcdearman/armature", rev = "5b5d5ddea4a24aaa680a7d40f41d91f6858bd95b" }
+neo = { git = "https://github.com/neo-desk/toolkit", rev = "6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283" }
+neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283" }
+neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283" }
+neo-video = { git = "https://github.com/neo-desk/toolkit", rev = "6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283" }
+neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283" }
+neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "6ca7a45d9ddf3adbd9b02ec3d2c1da7d73832283" }
+armature-render = { git = "https://github.com/mcdearman/armature", rev = "720edff295863653667e0eab42b624fd60949c97" }
+armature = { git = "https://github.com/mcdearman/armature", rev = "720edff295863653667e0eab42b624fd60949c97" }

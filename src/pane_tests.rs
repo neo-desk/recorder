@@ -1,5 +1,5 @@
 //! NeoCap as a pane. The recorder's other tests are in `main`, and are of
-//! the window it is on other systems.
+//! the window it can be instead.
 
 use std::time::Duration;
 
@@ -9,7 +9,8 @@ use neo_desktop::Desktop;
 use neo_desktop::capture_keys::{Action, Combo};
 
 use crate::capture::{Saved, Target};
-use crate::pane::{self, Page, SKIP, SLIDE, Slide};
+use crate::displays::Place;
+use crate::pane::{self, Page, SLIDE, Slide};
 use crate::tray::TrayAction;
 use crate::{BAR, FRAME, Intent, Mode, Msg, NeoCap, Phase, Recorder, hotkeys, settings};
 
@@ -66,9 +67,9 @@ fn on_key(h: &H, k: &KeyEvent) -> Option<Msg> {
 }
 
 #[test]
-fn a_pane_is_what_windows_has_unless_the_settings_say_otherwise() {
-    assert_eq!(settings::look(None), cfg!(windows));
-    assert_eq!(settings::look(Some("curtains")), cfg!(windows), "what is not understood changes nothing");
+fn a_pane_is_what_every_system_has_unless_the_settings_say_otherwise() {
+    assert!(settings::look(None));
+    assert!(settings::look(Some("curtains")), "what is not understood changes nothing");
     assert!(settings::look(Some("pane")) && !settings::look(Some("window")));
 }
 
@@ -102,9 +103,13 @@ fn it_covers_the_display_the_pointer_is_on() {
     let mut h = running(paned());
     send(&mut h, Msg::Geometry(WindowGeometry { frame: Rect::ZERO, screen: Rect::new(0.0, 0.0, 1280.0, 720.0), scale: 1.5 }));
     // A second display to the left of the first, in the system's pixels.
-    change(&h, |r| r.place = Some(Rect::new(-1920.0, 0.0, 1920.0, 1080.0)));
+    change(&h, |r| r.place = Some(Place::Pixels(Rect::new(-1920.0, 0.0, 1920.0, 1080.0))));
     let s = state(&h);
     assert_eq!((s.position, s.size), (Some(Point::new(-1280.0, 0.0)), Some(Size::new(1280.0, 720.0))));
+    // macOS counts in points, whatever the display's scale.
+    change(&h, |r| r.place = Some(Place::Points(Rect::new(-1440.0, 0.0, 1440.0, 900.0))));
+    let s = state(&h);
+    assert_eq!((s.position, s.size), (Some(Point::new(-1440.0, 0.0)), Some(Size::new(1440.0, 900.0))));
 }
 
 #[test]
@@ -198,7 +203,7 @@ fn it_goes_when_something_else_is_turned_to() {
     change(&h, |r| r.quiet_until = Some(frp::now() + 30.0));
     lose(&mut h);
     assert!(state(&h).visible);
-    // The window, on other systems, goes behind like any other.
+    // The window goes behind like any other.
     let mut r = Recorder::new(false);
     r.inline = true;
     let mut h = running(r);
@@ -305,6 +310,9 @@ fn the_background_recording_has_sounds_of_its_own() {
     assert_eq!(heard(&h), (false, false, false, true), "and the other way about");
 }
 
+// Not on macOS, whose player learns how long a recording is as the app's
+// event loop runs, and here there is none.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_recording_is_watched_in_the_pane_and_put_away_with_it() {
     let dir = std::env::temp_dir().join(format!("neo-cap-watch-{}", std::process::id()));
@@ -327,8 +335,8 @@ fn a_recording_is_watched_in_the_pane_and_put_away_with_it() {
         let w = r.watching.as_ref().expect("a player");
         assert!(w.playing && w.error.is_none() && (w.duration - 8.0).abs() < 0.5, "{} {:?}", w.duration, w.error);
     });
-    send(&mut h, Msg::Skip(SKIP));
-    assert!(with(&h, |r| r.watching.as_ref().unwrap().position >= SKIP));
+    send(&mut h, Msg::Skip(pane::SKIP));
+    assert!(with(&h, |r| r.watching.as_ref().unwrap().position >= pane::SKIP));
     send(&mut h, Msg::Toggle);
     assert!(!with(&h, |r| r.watching.as_ref().unwrap().playing));
     // Esc puts the player away first, then the pane.
@@ -420,4 +428,16 @@ fn a_menu_of_devices_opens_over_the_pane() {
     send(&mut h, Msg::Hotkey);
     assert!(with(&h, |r| r.device_menu.is_none() && r.pane_up()));
     assert_eq!(pane::PANE_W, 420.0);
+}
+
+#[test]
+fn the_replays_shortcut_is_left_to_other_apps_while_nothing_is_kept() {
+    let mut r = paned();
+    r.choices.replay.minutes = 0;
+    assert_eq!(r.listens_for(Action::SaveReplay), cfg!(windows));
+    assert!(r.listens_for(Action::Open) && r.listens_for(Action::Screenshot));
+    r.choices.replay.minutes = 5;
+    assert_eq!(r.listens_for(Action::SaveReplay), crate::capture::can_replay());
+    r.pane = false;
+    assert!(!r.listens_for(Action::SaveReplay));
 }

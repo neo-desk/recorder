@@ -20,6 +20,7 @@ mod mac {
 
     unsafe extern "C" {
         fn neo_media_concat(paths: *const *const c_char, count: c_int, out: *const c_char, err: *mut c_char, errlen: c_int) -> c_int;
+        fn neo_media_look(path: *const c_char, width: c_int, height: c_int, rgba: *mut u8, seconds: *mut f64) -> c_int;
         fn neo_media_frames(path: *const c_char, fps: f64, max_width: c_int, on_frame: FrameFn, context: *mut c_void, err: *mut c_char, errlen: c_int) -> c_int;
     }
 
@@ -40,6 +41,15 @@ mod mac {
         // SAFETY: the pointers are valid C strings for the call, and `err` is writable for its length.
         let status = unsafe { neo_media_concat(pointers.as_ptr(), pointers.len() as c_int, out.as_ptr(), err.as_mut_ptr().cast(), err.len() as c_int) };
         if status == 0 { Ok(()) } else { Err(message(&err)) }
+    }
+
+    /// A picture of the movie at `path`, `width` by `height` pixels of RGBA, and how long it is.
+    pub fn look(path: &Path, width: u32, height: u32) -> Option<(Vec<u8>, f64)> {
+        let path = c_path(path).ok()?;
+        let (mut rgba, mut seconds) = (vec![0u8; width as usize * height as usize * 4], 0.0);
+        // SAFETY: the path is a valid C string, and `rgba` has room for the pixels, for the length of the call.
+        let status = unsafe { neo_media_look(path.as_ptr(), width as c_int, height as c_int, rgba.as_mut_ptr(), &mut seconds) };
+        (status == 0).then_some((rgba, seconds))
     }
 
     struct GifWriter {
@@ -123,6 +133,11 @@ mod mac {
         writer.encoder.take().map(drop).ok_or_else(|| "the recording had no frames".to_string())
     }
 }
+
+/// A picture of the movie at `path`, `width` by `height` pixels of RGBA, and
+/// how long it is, without ffmpeg: a Mac has none unless it is installed.
+#[cfg(target_os = "macos")]
+pub use mac::look;
 
 // (On every system: the pieces of a background recording are joined by it.)
 fn ffmpeg(args: &[&std::ffi::OsStr]) -> Result<(), String> {

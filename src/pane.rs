@@ -28,19 +28,19 @@ const DIM: f32 = 0.45;
 /// How far the arrow keys skip in the player, in seconds.
 pub const SKIP: f64 = 5.0;
 
-/// Part of the desktop in the units windows are placed in, from the
-/// screen's own pixels.
-pub fn logical(r: Rect, scale: f32) -> Rect {
-    let by = scale.max(1.0);
-    Rect::new(r.x / by, r.y / by, r.w / by, r.h / by)
-}
-
 /// How long the pane takes to slide in or out, in seconds.
 pub const SLIDE: Time = 0.2;
 /// How long the pane is held off the screen first, while its window is put
 /// up: on Windows a window is some 150 ms from being asked for to being
-/// seen, and without this the slide is half over by then.
-pub const HOLD: Time = if cfg!(windows) { 0.12 } else { 0.0 };
+/// seen, and without this the slide is half over by then. On macOS it is
+/// some 60 ms.
+pub const HOLD: Time = if cfg!(windows) {
+    0.12
+} else if cfg!(target_os = "macos") {
+    0.06
+} else {
+    0.0
+};
 
 /// What the pane is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -581,36 +581,6 @@ impl Recorder {
             .push(container(slider(0.0..=1.0, if self.muted { 0.0 } else { self.volume }, Msg::Volume)).width(90.0));
         column().width(Length::Fill).height(Length::Fill).push(header).push(body).push(controls).into()
     }
-}
-
-/// The display the pointer is on, in physical pixels: where the pane comes
-/// out. `None` where the system does not say, and then it is the display
-/// NeoCap's window is on.
-#[cfg(windows)]
-pub fn display_under_pointer() -> Option<Rect> {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    // SAFETY: both structures are written in full by the calls that are
-    // given them, and are read only when those say they succeeded.
-    unsafe {
-        let mut at = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut at) == 0 {
-            return None;
-        }
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
-            return None;
-        }
-        let r = info.rcMonitor;
-        Some(Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32))
-    }
-}
-
-#[cfg(not(windows))]
-pub fn display_under_pointer() -> Option<Rect> {
-    None
 }
 
 #[cfg(test)]
