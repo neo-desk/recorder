@@ -1074,6 +1074,9 @@ impl Recorder {
         let failed = matches!(self.phase, Phase::Failed(_));
         self.apply(m);
         self.settle();
+        // While a recording is made or saved, restarting NeoCap would lose
+        // it: an update's restart, asked here or from NeoToolbox, waits.
+        neo_desktop::update::hold_restart(matches!(self.phase, Phase::Starting(_) | Phase::Recording | Phase::Saving).then_some("the recording"));
         if let (Phase::Failed(e), false, false) = (&self.phase, failed, polled) {
             self.say("failed", json!({ "error": e }));
         }
