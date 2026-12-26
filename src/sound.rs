@@ -1,15 +1,15 @@
 //! Sound for a recording: what the computer is playing, and the microphone.
 //!
 //! Where ffmpeg can take sound from the system itself it is simply told
-//! to (PulseAudio and PipeWire on Linux, AVFoundation on macOS; see
-//! [`crate::capture`]). On Windows it cannot take what the computer is
+//! to (PulseAudio and PipeWire on Linux; see [`crate::capture`]). On Windows it cannot take what the computer is
 //! playing at all, so that is taken here, from the sound card's own
 //! output as it goes out (WASAPI loopback), and handed to ffmpeg over a
 //! socket on this computer as plain samples; the microphone goes the
-//! same way, so that the two are alike.
+//! same way, so that the two are alike. Nor can it on macOS, where the
+//! computer's sound comes from ScreenCaptureKit (see `mac_record.rs`) and
+//! both go to ffmpeg by the same road.
 
 /// Where a sound comes from.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// What the computer is playing.
@@ -18,19 +18,28 @@ pub enum Source {
 }
 
 /// A sound being handed to ffmpeg for as long as this is kept.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub struct Feed {
     port: u16,
     rate: u32,
     channels: u16,
+    /// Whether it says when each piece was heard (see [`crate::matroska`]).
+    timed: bool,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Feed {
     /// What tells ffmpeg to take this as one of its inputs.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub fn input(&self) -> Vec<String> {
-        vec!["-thread_queue_size".into(), "1024".into(), "-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string(), "-i".into(), format!("tcp://127.0.0.1:{}", self.port)]
+        let how = if self.timed {
+            // Timed by the same clock as the picture, ffmpeg's first input:
+            // that is where it is to go, and not at the picture's beginning.
+            ["-isync", "0", "-f", "matroska"].map(str::to_owned).to_vec()
+        } else {
+            vec!["-f".into(), "f32le".into(), "-ar".into(), self.rate.to_string(), "-ac".into(), self.channels.to_string()]
+        };
+        [how, vec!["-i".into(), format!("tcp://127.0.0.1:{}", self.port)]].concat()
     }
 }
 
@@ -84,6 +93,54 @@ pub fn track_names(sounds: &[Source]) -> Vec<String> {
             [named.clone(), format!("title={name}"), named, format!("handler_name={name}"), format!("-disposition:a:{i}"), (if i == 0 { "default" } else { "0" }).to_owned()]
         })
         .collect()
+}
+
+#[cfg(target_os = "macos")]
+impl Feed {
+    /// Begins taking a sound, of which ffmpeg is given all from `since` on,
+    /// a time by [`crate::mac_record::now`], however long it is in asking,
+    /// and told when each piece was heard.
+    pub fn open(source: Source, since: f64) -> Result<Self, String> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let wrong = |e: std::io::Error| format!("{} could not be recorded: {e}", source.name());
+        let mut sounds = crate::mac_record::Sounds::open(&[source], 5.0)?;
+        sounds.begin(since);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(wrong)?;
+        let port = listener.local_addr().map_err(wrong)?.port();
+        listener.set_nonblocking(true).map_err(wrong)?;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            // Until ffmpeg comes for it, or the recording is over before it has.
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !stopped.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(5)),
+                    Err(_) => return,
+                }
+            };
+            let _ = socket.set_nonblocking(false);
+            let _ = socket.set_nodelay(true);
+            if socket.write_all(&crate::matroska::header(crate::mix::RATE, crate::mix::CHANNELS as u16)).is_err() {
+                return;
+            }
+            let mut sent = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+                // A tenth of a second at a time, however much there is at first.
+                for samples in sounds.take().chunks(crate::mix::RATE as usize / 10 * crate::mix::CHANNELS) {
+                    if socket.write_all(&crate::matroska::piece(since + sent as f64 / crate::mix::RATE as f64, samples)).is_err() {
+                        return;
+                    }
+                    sent += samples.len() / crate::mix::CHANNELS;
+                }
+            }
+        });
+        Ok(Self { port, rate: crate::mix::RATE, channels: crate::mix::CHANNELS as u16, timed: true, stop })
+    }
 }
 
 #[cfg(windows)]
@@ -174,7 +231,7 @@ impl Feed {
                 sent += samples.len() as u64 / per;
             }
         });
-        Ok(Self { port, rate, channels, stop })
+        Ok(Self { port, rate, channels, timed: false, stop })
     }
 }
 
@@ -195,7 +252,9 @@ mod tests {
         let titled = |i: usize, name: &str| two.windows(2).any(|w| w[0] == format!("-metadata:s:a:{i}") && w[1] == format!("title={name}"));
         assert!(titled(0, "Everything") && titled(1, "Computer sound") && titled(2, "Microphone"));
         assert!(two.windows(2).any(|w| w == ["-disposition:a:0", "default"]) && two.windows(2).any(|w| w == ["-disposition:a:2", "0"]), "the mix is the one played");
-        let feed = Feed { port: 4321, rate: 48000, channels: 2, stop: Default::default() };
-        assert_eq!(feed.input()[2..], ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:4321"]);
+        let mut feed = Feed { port: 4321, rate: 48000, channels: 2, timed: false, stop: Default::default() };
+        assert_eq!(feed.input()[..], ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:4321"]);
+        feed.timed = true;
+        assert_eq!(feed.input()[..], ["-isync", "0", "-f", "matroska", "-i", "tcp://127.0.0.1:4321"], "placed by when it was heard");
     }
 }

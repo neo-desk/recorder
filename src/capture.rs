@@ -3,7 +3,9 @@
 //! Recording is done by a helper program so this example needs no video
 //! encoder of its own:
 //!
-//! - macOS: `screencapture`, which ships with the system.
+//! - macOS: `screencapture`, which ships with the system. It cannot take
+//!   what the computer is playing, so with that wanted NeoCap records by
+//!   itself; see `mac_record.rs`.
 //! - Linux: `wf-recorder` on wlroots Wayland compositors, `ffmpeg` on X11.
 //! - Windows: `ffmpeg`, taking the screen from the graphics card as it
 //!   has it (Desktop Duplication) and encoding it there too, with
@@ -69,6 +71,9 @@ pub struct Options {
     /// A point on the display to record, in physical pixels, where there
     /// is more than one and the whole of one is wanted.
     pub on: Option<(i32, i32)>,
+    /// Let NeoCap's own windows be seen in it. Asked only of a recording
+    /// NeoCap makes itself; elsewhere the windows say so themselves.
+    pub show_us: bool,
 }
 
 /// A recording in progress. Pausing ends the current part and resuming
@@ -80,13 +85,47 @@ pub struct Session {
     final_path: PathBuf,
     parts: Vec<PathBuf>,
     /// The recorder running now. `None` while paused.
-    child: Option<Child>,
+    running: Option<Running>,
     /// The sounds being handed to it, where NeoCap takes them itself.
     sound: Vec<crate::sound::Feed>,
     /// Recorders told to finish whose files may still be closing.
-    stopping: Vec<Child>,
+    stopping: Vec<Running>,
     recorded: Duration,
     since: Option<Instant>,
+    /// What went wrong with a part of it, to be said when it is saved.
+    wrong: Option<String>,
+}
+
+/// What is doing the recording.
+enum Running {
+    /// A helper program.
+    Program(Child),
+    /// NeoCap itself.
+    #[cfg(target_os = "macos")]
+    Here(crate::mac_record::Recording),
+}
+
+impl Running {
+    /// Tells it to finish its file. Returns at once.
+    fn interrupt(&mut self) {
+        match self {
+            Running::Program(child) => interrupt(child),
+            #[cfg(target_os = "macos")]
+            Running::Here(recording) => recording.interrupt(),
+        }
+    }
+
+    /// Waits until it has, and says what went wrong, where it is known.
+    fn wait(self) -> Result<(), String> {
+        match self {
+            Running::Program(child) => {
+                wait(child);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Running::Here(recording) => recording.wait(),
+        }
+    }
 }
 
 /// A finished recording.
@@ -158,18 +197,36 @@ fn ffmpeg() -> Command {
     neo_desktop::command(neo_desktop::fs::tool("ffmpeg"))
 }
 
+/// What goes before each live input, for ffmpeg to keep enough of it while
+/// another keeps it busy: asked of the ffmpeg there is, once, since from
+/// 9.1 on it sees to that itself and will not start if it is told to.
+pub fn queued() -> &'static [&'static str] {
+    static TOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let told = *TOLD.get_or_init(|| ffmpeg().arg("-version").stdin(Stdio::null()).output().is_ok_and(|o| wants_queue(&String::from_utf8_lossy(&o.stdout))));
+    if told { &["-thread_queue_size", "1024"] } else { &[] }
+}
+
+/// Whether the ffmpeg that says `version` of itself takes that option for
+/// an input. One built from the source as it stands gives no number, and is
+/// taken to be new.
+fn wants_queue(version: &str) -> bool {
+    let Some(number) = version.split_whitespace().nth(2) else { return false };
+    let mut parts = number.trim_start_matches('n').split(|c: char| !c.is_ascii_digit()).map(|p| p.parse::<u32>().ok());
+    let Some(Some(major)) = parts.next() else { return false };
+    (major, parts.next().flatten().unwrap_or(0)) < (9, 1)
+}
+
 /// What a recorder is started with: the program running, and the sounds
 /// NeoCap is taking itself to hand to it, kept for as long as it runs.
 type Started = (Child, Vec<crate::sound::Feed>);
 
 /// Has ffmpeg take the sounds asked for as its next inputs, after the
 /// picture, and returns how many there are and whatever is to be kept
-/// while it runs. On Windows NeoCap takes them itself and hands them
-/// over; elsewhere ffmpeg takes them from the system.
-#[cfg_attr(target_os = "macos", allow(unused_variables, unused_mut))]
+/// while it runs. On Windows and macOS NeoCap takes them itself and hands
+/// them over; elsewhere ffmpeg takes them from the system.
 fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>, Vec<crate::sound::Feed>) {
     use crate::sound::Source;
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut feeds: Vec<crate::sound::Feed> = vec![];
     let mut sounds = vec![];
     #[cfg(windows)]
@@ -179,7 +236,7 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
             let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
             // One that cannot be had is done without; the recording is made all the same.
             if wanted && let Ok(feed) = Feed::open(source) {
-                cmd.args(feed.input());
+                cmd.args(queued()).args(feed.input());
                 feeds.push(feed);
                 sounds.push(source);
             }
@@ -190,18 +247,30 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
         // PulseAudio, or PipeWire answering as it: the devices chosen, what
         // is playing being the "monitor" of where it plays.
         if options.output_sound {
-            cmd.args(["-thread_queue_size", "1024", "-f", "pulse", "-i", &audio::source(Side::Output, options.output.as_deref())]);
+            cmd.args(queued()).args(["-f", "pulse", "-i", &audio::source(Side::Output, options.output.as_deref())]);
             sounds.push(Source::Computer);
         }
         if options.microphone {
-            cmd.args(["-thread_queue_size", "1024", "-f", "pulse", "-i", &audio::source(Side::Input, options.input.as_deref())]);
+            cmd.args(queued()).args(["-f", "pulse", "-i", &audio::source(Side::Input, options.input.as_deref())]);
             sounds.push(Source::Microphone);
         }
     }
     #[cfg(target_os = "macos")]
-    if options.microphone {
-        cmd.args(["-thread_queue_size", "1024", "-f", "avfoundation", "-i", ":default"]);
-        sounds.push(Source::Microphone);
+    {
+        use crate::sound::Feed;
+        // The screen's pictures come to ffmpeg timed by the system's clock,
+        // and so does the sound: up to half a second lies between where the
+        // two begin, more or less each time.
+        let since = crate::mac_record::now();
+        for source in [Source::Computer, Source::Microphone] {
+            let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
+            // One that cannot be had is done without; the recording is made all the same.
+            if wanted && let Ok(feed) = Feed::open(source, since) {
+                cmd.args(queued()).args(feed.input());
+                feeds.push(feed);
+                sounds.push(source);
+            }
+        }
     }
     (sounds, feeds)
 }
@@ -1072,7 +1141,16 @@ pub fn read_png(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
 /// Whether this platform's recorder can record the microphone.
 pub const MICROPHONE: bool = true;
 
-fn permission_hint() -> &'static str {
+/// Whether mouse clicks can be shown in a recording that has the computer's
+/// sound: macOS draws them for NeoCap from version 15 on.
+pub fn clicks_with_sound() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac_record::macos() >= 15;
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+pub fn permission_hint() -> &'static str {
     if cfg!(target_os = "macos") { "Allow this app under System Settings › Privacy & Security › Screen & System Audio Recording, then try again." } else { "Check that screen recording is allowed for this session." }
 }
 
@@ -1110,6 +1188,21 @@ fn wait(mut child: Child) {
     }
 }
 
+/// Begins one part of a recording at `path`.
+fn begin(target: &Target, options: &Options, path: &Path) -> Result<(Running, Vec<crate::sound::Feed>), String> {
+    #[cfg(target_os = "macos")]
+    if options.output_sound {
+        return Ok((Running::Here(crate::mac_record::Recording::start(target, options, path)?), vec![]));
+    }
+    let (mut child, sound) = command(target, options, path)?;
+    // A recorder that cannot start, for lack of permission say, exits at once.
+    std::thread::sleep(Duration::from_millis(250));
+    if let Ok(Some(status)) = child.try_wait() {
+        return Err(format!("The recorder stopped as soon as it started ({status}). {}", permission_hint()));
+    }
+    Ok((Running::Program(child), sound))
+}
+
 impl Session {
     /// Starts recording `target`. The result is saved at `final_path`, or
     /// beside it as a GIF.
@@ -1117,7 +1210,7 @@ impl Session {
         if let Some(dir) = final_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
         }
-        let mut session = Self { target, options, final_path, parts: vec![], child: None, sound: vec![], stopping: vec![], recorded: Duration::ZERO, since: None };
+        let mut session = Self { target, options, final_path, parts: vec![], running: None, sound: vec![], stopping: vec![], recorded: Duration::ZERO, since: None, wrong: None };
         session.begin_part()?;
         Ok(session)
     }
@@ -1130,35 +1223,48 @@ impl Session {
 
     fn begin_part(&mut self) -> Result<(), String> {
         // Two recorders must not run at once.
-        for child in self.stopping.drain(..) {
-            wait(child);
-        }
+        self.end_before();
         let path = self.part_path(&format!("part {}", self.parts.len() + 1));
-        let (mut child, sound) = command(&self.target, &self.options, &path)?;
-        // A recorder that cannot start, for lack of permission say, exits at once.
-        std::thread::sleep(Duration::from_millis(250));
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("The recorder stopped as soon as it started ({status}). {}", permission_hint()));
-        }
+        let (running, sound) = begin(&self.target, &self.options, &path)?;
         self.parts.push(path);
-        self.child = Some(child);
+        self.running = Some(running);
         self.sound = sound;
         self.since = Some(Instant::now());
         Ok(())
     }
 
+    /// Waits for the parts told to finish. One that went wrong does not
+    /// keep the rest from being made and saved.
+    fn end_before(&mut self) {
+        for before in self.stopping.drain(..) {
+            if let Err(e) = before.wait() {
+                self.wrong.get_or_insert(e);
+            }
+        }
+    }
+
+    /// Whether it has ended without being told to: the window it was of has
+    /// been closed, say. Known only of a recording NeoCap makes itself.
+    pub fn ended(&self) -> bool {
+        match &self.running {
+            #[cfg(target_os = "macos")]
+            Some(Running::Here(recording)) => recording.ended(),
+            _ => false,
+        }
+    }
+
     pub fn paused(&self) -> bool {
-        self.child.is_none()
+        self.running.is_none()
     }
 
     /// Stops recording until [`resume`](Self::resume). Returns at once; the
     /// part's file finishes closing in the background.
     pub fn pause(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(mut running) = self.running.take() {
             self.recorded += self.since.take().map_or(Duration::ZERO, |s| s.elapsed());
-            interrupt(&mut child);
+            running.interrupt();
             self.sound.clear();
-            self.stopping.push(child);
+            self.stopping.push(running);
         }
     }
 
@@ -1171,9 +1277,7 @@ impl Session {
     /// main thread.
     pub fn finish(mut self, as_gif: bool) -> Result<Saved, String> {
         self.pause();
-        for child in self.stopping.drain(..) {
-            wait(child);
-        }
+        self.end_before();
         let parts: Vec<PathBuf> = self.parts.iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)).cloned().collect();
         let cleanup = |paths: &[PathBuf]| {
             for p in paths {
@@ -1182,7 +1286,7 @@ impl Session {
         };
         if parts.is_empty() {
             cleanup(&self.parts);
-            return Err(format!("The recorder did not save a file. {}", permission_hint()));
+            return Err(self.wrong.take().unwrap_or_else(|| format!("The recorder did not save a file. {}", permission_hint())));
         }
         // One movie, whether or not the recording was paused.
         let movie = if parts.len() == 1 {
@@ -1208,6 +1312,9 @@ impl Session {
             std::fs::rename(&movie, &self.final_path).map_err(|e| format!("Could not save {}: {e}", self.final_path.display()))?;
             self.final_path.clone()
         };
+        if let Some(e) = self.wrong.take() {
+            return Err(format!("{e} What was recorded is saved as {}.", path.display()));
+        }
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         Ok(Saved { path, bytes, length: self.recorded })
     }
@@ -1216,8 +1323,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // Never leave a recorder running after the session is gone.
-        if let Some(mut child) = self.child.take() {
-            interrupt(&mut child);
+        if let Some(mut running) = self.running.take() {
+            running.interrupt();
         }
     }
 }
@@ -1397,6 +1504,36 @@ fn imp_windows() -> Vec<WindowInfo> {
 
 #[cfg(test)]
 mod tests {
+    /// A recording that has ended, whose one part is `part`.
+    fn ended(dir: &std::path::Path, part: &[u8], wrong: Option<&str>) -> super::Session {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut session = super::Session { target: super::Target::Screen, options: Default::default(), final_path: dir.join("Movie.mp4"), parts: vec![], running: None, sound: vec![], stopping: vec![], recorded: std::time::Duration::from_secs(5), since: None, wrong: wrong.map(str::to_owned) };
+        session.parts = vec![session.part_path("part 1")];
+        std::fs::write(&session.parts[0], part).unwrap();
+        session
+    }
+
+    #[test]
+    fn a_recording_that_went_wrong_part_way_is_kept_and_not_called_saved() {
+        let dir = std::env::temp_dir().join(format!("neo-cap-wrong-{}", std::process::id()));
+        let said = ended(&dir, b"half a movie", Some("The disk is full.")).finish(false).unwrap_err();
+        assert!(said.starts_with("The disk is full.") && said.contains("Movie.mp4"), "{said}");
+        assert_eq!(std::fs::read(dir.join("Movie.mp4")).unwrap(), b"half a movie", "what there is of it is there");
+        // With nothing to keep, only what went wrong is said.
+        let said = ended(&dir, b"", Some("macOS sent no picture.")).finish(false).unwrap_err();
+        assert_eq!(said, "macOS sent no picture.");
+        assert!(ended(&dir, b"a movie", None).finish(false).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_is_told_how_much_to_keep_only_where_it_takes_that() {
+        let wants = |v: &str| super::wants_queue(&format!("ffmpeg version {v} Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with gcc"));
+        assert!(wants("6.1.1-3ubuntu5") && wants("n7.1") && wants("8.0.1") && wants("9.0"));
+        assert!(!wants("9.1") && !wants("9.1.2-full_build-www.gyan.dev") && !wants("10.0") && !wants("N-121000-gabcdef"));
+        assert!(!super::wants_queue(""), "and says nothing at all");
+    }
+
     #[test]
     fn all_of_a_second_display_is_taken_as_an_area() {
         use super::Target;
