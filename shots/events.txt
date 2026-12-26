@@ -1,0 +1,17 @@
+{"event":"recorder.recording-started","fields":{"mode":"screen","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.43.43.mov"}}
+{"event":"recorder.settings-changed","fields":{}}
+{"event":"recorder.recording-saved","fields":{"bytes":65422,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.43.43.mov","seconds":4.332002958}}
+{"event":"recorder.recording-started","fields":{"mode":"screen","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.43.49.mov"}}
+{"event":"recorder.recording-saved","fields":{"bytes":76182,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.43.49.mov","seconds":4.454632125}}
+{"event":"recorder.recording-started","fields":{"mode":"screen","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.43.59.mov"}}
+{"event":"recorder.recording-saved","fields":{"bytes":53196,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.43.59.mov","seconds":3.500887125}}
+{"event":"recorder.recording-started","fields":{"mode":"screen","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.04.mov"}}
+{"event":"recorder.recording-saved","fields":{"bytes":64683,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.04.mov","seconds":3.523735209}}
+{"event":"recorder.recording-started","fields":{"mode":"screen","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.09.mov"}}
+{"event":"recorder.settings-changed","fields":{}}
+{"event":"recorder.recording-saved","fields":{"bytes":366794,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.09.mov","seconds":3.3171525}}
+{"event":"recorder.recording-started","fields":{"mode":"screen","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.14.mov"}}
+{"event":"recorder.settings-changed","fields":{}}
+{"event":"recorder.recording-saved","fields":{"bytes":107630,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.14.mov","seconds":6.369893625}}
+{"event":"recorder.recording-started","fields":{"mode":"window","path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.25.mov"}}
+{"event":"recorder.recording-saved","fields":{"bytes":24885,"path":"/tmp/recs/Neo Recording 2026-12-26 at 13.44.25.mov","seconds":5.493133208}}
