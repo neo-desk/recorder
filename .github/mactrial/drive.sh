@@ -38,4 +38,6 @@ say paused twice; told recorder.record; sleep 2.5; told recorder.pause; sleep 1;
 say 'a window closed while it is recorded'; id=$($N --list-windows | awk -F'\t' '/Beeper/{print $1;exit}'); told recorder.mode window; told recorder.refresh; told recorder.choose-window $id; told recorder.record; sleep 3; pkill Beeper; sleep 3; told recorder.stop; saved closed; tail -2 $O/events.txt
 told recorder.quit; sleep 1; pgrep -l neo-recorder; printf 'launch-at-startup = false\n' > $NEO_CONFIG_DIR/apps/neo-recorder.toml
 
+say pictures; PATH=/tmp/bin:$PATH $N --dir $R --include-bar 2>>$O/err.txt & sleep 5; screencapture -x $O/pane.png; pkill neo-recorder; sleep 1
+echo 'look = "window"' >> $NEO_CONFIG_DIR/apps/neo-recorder.toml; PATH=/tmp/bin:$PATH $N --dir $R 2>>$O/err.txt & sleep 5; screencapture -x $O/window-look.png; pkill neo-recorder
 cat $O/err.txt | grep -v ONSET; exit 0
