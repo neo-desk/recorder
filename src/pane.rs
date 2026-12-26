@@ -555,7 +555,7 @@ impl Recorder {
         }
         col = col.push(heading("Recording")).push(switch("Save as GIF", format!("{} frames a second, up to {} pixels wide.", media::GIF_FPS, media::GIF_MAX_WIDTH), self.choices.gif, Msg::Gif));
         if cfg!(target_os = "macos") {
-            col = col.push(switch("Show mouse clicks", String::new(), self.choices.show_clicks, Msg::ShowClicks));
+            col = col.push(switch("Show mouse clicks", self.clicks_note().into(), self.choices.show_clicks, Msg::ShowClicks));
         }
         col = col.push(Divider::horizontal()).push(heading("General")).push(switch("Launch at startup", "Starts in the tray, so the shortcuts are always ready.".into(), self.choices.autostart, Msg::Autostart));
         if let Some(e) = &self.autostart_error {

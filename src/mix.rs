@@ -19,6 +19,9 @@ const LOOSE: i64 = RATE as i64 / 1000;
 /// is brought back a sample at a time, which cannot be heard.
 const APART: i64 = RATE as i64 / 50;
 
+/// How much sound is kept while it is not known when the picture begins, in seconds.
+const EARLY: f64 = 5.0;
+
 /// Adds the sounds together, each where its time says.
 #[derive(Default)]
 pub struct Mixer {
@@ -40,6 +43,9 @@ impl Mixer {
     pub fn hear(&mut self, source: Source, at: f64, samples: &[f32]) {
         let Some(began) = self.began else {
             self.early.push((source, at, samples.to_vec()));
+            // The picture begins within moments, or the sound before it is
+            // not wanted: no more than the last of it is kept.
+            self.early.retain(|(_, heard, _)| *heard > at - EARLY);
             return;
         };
         let told = ((at - began) * RATE as f64).round() as i64;
@@ -155,6 +161,17 @@ mod tests {
         let sound = mixer.take(11.0);
         assert_eq!(sound.len(), SECOND * CHANNELS);
         assert_eq!([at(&sound, 0.0), at(&sound, 0.49), at(&sound, 0.51)], [0.2, 0.2, 0.0]);
+    }
+
+    #[test]
+    fn while_no_picture_comes_the_sound_does_not_pile_up() {
+        let mut mixer = Mixer::default();
+        for i in 0..6000 {
+            mixer.hear(Source::Computer, i as f64 * 0.01, &level(0.5, 480));
+        }
+        assert!(mixer.early.len() <= 501, "{}", mixer.early.len());
+        mixer.begin(58.0);
+        assert_eq!(mixer.take(60.0), level(0.5, SECOND * 2), "and what is wanted of it is there");
     }
 
     #[test]
