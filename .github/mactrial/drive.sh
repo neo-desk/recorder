@@ -27,6 +27,7 @@ F=$(which ffmpeg); mkdir -p /tmp/bin; printf '#!/bin/bash\necho "$(date +%%T) $$
 PATH=/tmp/bin:$PATH $N --dir $R 2>$O/err.txt & A=$!
 sleep 4; $U esc; open /tmp/Beeper.app; sleep 28
 say 'the background recording'; told recorder.save-replay; sleep 3; saved replay; grep -v 'objc\|in#0' /tmp/ffmpeg.log | tail -5 | cut -c1-300
+printf 'launch-at-startup = false\nbackground-recording-minutes = 1\nbackground-recording-microphone = true\n' > $NEO_CONFIG_DIR/apps/neo-recorder.toml; sleep 28; told recorder.save-replay; sleep 3; saved replay-both
 $NEO watch recorder > $O/events.txt 2>&1 & W=$!
 say computer sound; told recorder.computer-sound true; rec computer 5
 say both; told recorder.microphone true; rec both 5; echo "beats from $(cat /tmp/beats.txt)"; grep ONSET $O/err.txt | tail -12; $U mic 2>/dev/null; /tmp/mic
