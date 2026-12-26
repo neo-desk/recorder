@@ -635,9 +635,15 @@ void *neo_movie_open(const neo_subject *what, const char *path, double patience,
             __weak NeoMovie *held = movie;
             dispatch_source_set_event_handler(movie->beat, ^{
               NeoMovie *movie = held;
+              if (movie == nil || movie->closing || !CMTIME_IS_NUMERIC(movie->latest)) {
+                  return;
+              }
               // A moment back, so as not to be ahead of a picture on its way.
               CMTime now = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), CMTimeMake(1, 5));
-              if (movie != nil && !movie->closing && CMTIME_IS_NUMERIC(movie->latest) && (movie->owed || CMTimeGetSeconds(CMTimeSubtract(now, movie->latest)) > 0.5)) {
+              if (movie->owed) {
+                  // When it was shown, or as soon after the one before as can be.
+                  [movie hold:CMTimeMaximum(CMSampleBufferGetPresentationTimeStamp(movie->shown), CMTimeAdd(movie->latest, CMTimeMake(1, PICTURES)))];
+              } else if (CMTimeGetSeconds(CMTimeSubtract(now, movie->latest)) > 0.5) {
                   [movie hold:now];
               }
             });
