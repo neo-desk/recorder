@@ -77,7 +77,7 @@ use neo_desktop::ui::notice;
 use neo::frp::{self as frp, Behavior, Listener, Mut, Sample, Sink, Time};
 use neo::frp::Event as Happens;
 use neo::{Inputs, Outputs, Reactive};
-use neo_desktop::control::Commands;
+use neo_desktop::control::{Commands, Effect, Reply};
 use neo_desktop::live::{Known, Live};
 use neo_desktop::reactive::Shared;
 use neo_desktop::{Desktop, DesktopMsg};
@@ -329,6 +329,34 @@ struct Recorder {
     /// What happened, for `neo watch` and the hooks, said once the message
     /// that made it happen has been handled.
     said: RefCell<Vec<(&'static str, Value)>>,
+    /// Queries waiting for what they asked for to be saved: answered with
+    /// what is said of it, or told why it was not.
+    asked: RefCell<Vec<(Wanted, Reply)>>,
+}
+
+/// What a query waits for: `recorder.screenshot` and `recorder.stop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wanted {
+    Screenshot,
+    Recording,
+}
+
+impl Wanted {
+    /// The message that does what it asks.
+    fn msg(self) -> Msg {
+        match self {
+            Wanted::Screenshot => Msg::Screenshot,
+            Wanted::Recording => Msg::Stop,
+        }
+    }
+
+    /// What is said once it is saved, which answers it.
+    fn said(self) -> &'static str {
+        match self {
+            Wanted::Screenshot => "screenshot-saved",
+            Wanted::Recording => "recording-saved",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -435,6 +463,9 @@ enum Msg {
     Reveal,
     Reset,
     AskPermission,
+    /// `recorder.screenshot` or `recorder.stop`, answered once what it
+    /// does is saved.
+    Asked(Wanted, Reply),
     /// A command a key or hook named could not be run, and why.
     CommandFailed(String),
     /// The settings file says this now.
@@ -446,38 +477,73 @@ enum Msg {
 fn commands() -> Commands<Msg> {
     Commands::new("neo-recorder", "recorder")
         .add("record", "Starts recording what the mode says: the screen, the chosen window or the framed area.", || Msg::Record)
-        .add("screenshot", "Takes a screenshot of what the mode says, saved and copied to the clipboard.", || Msg::Screenshot)
-        .add("stop", "Stops the recording and saves it.", || Msg::Stop)
+        .effect(Effect::Change)
+        .query("screenshot", "", SHOT, "Takes a screenshot of what the mode says, saved and copied to the clipboard; answers with where it was saved.", |_, reply| Ok(Msg::Asked(Wanted::Screenshot, reply)))
+        .effect(Effect::Change)
+        .timeout(Duration::from_secs(30))
+        .query("stop", "", FILM, "Stops the recording and saves it; answers with where it was saved.", |_, reply| Ok(Msg::Asked(Wanted::Recording, reply)))
+        .effect(Effect::Change)
+        // Joining the parts, or making a GIF, can take a while.
+        .timeout(Duration::from_secs(300))
         .add("pause", "Pauses the recording.", || Msg::Pause)
+        .effect(Effect::Change)
         .add("resume", "Goes on with a paused recording.", || Msg::Resume)
+        .effect(Effect::Change)
         .add("toggle", "Does what the recording shortcut does: shows or hides the window, set to record the screen, or stops a recording.", || Msg::Hotkey)
+        .effect(Effect::Change)
         .add("pick", "Does what the screenshot shortcut does: drag out an area to take, where the system allows, or else the window set to take an area.", || Msg::ScreenshotHotkey)
-        .with("mode", "screen|window|area", "Chooses what to record: the whole screen, one window, or an area in a frame.", |a| {
+        .effect(Effect::Change)
+        .with("mode", "mode: screen|window|area", "Chooses what to record: the whole screen, one window, or an area in a frame.", |a| {
             let name = a.text(0)?;
             Mode::named(&name.to_ascii_lowercase()).map(Msg::Mode).ok_or_else(|| format!("recorder.mode takes screen, window or area, not {name}"))
         })
-        .with("choose-window", "N", "Chooses the window numbered N to record, as `neo-recorder --list-windows` numbers them.", |a| Ok(Msg::Select(a.number(0)? as u64)))
+        .effect(Effect::Change)
+        .with("choose-window", "n: integer", "Chooses the window numbered N to record, as `neo-recorder --list-windows` numbers them.", |a| Ok(Msg::Select(a.number(0)? as u64)))
+        .effect(Effect::Change)
         .add("refresh", "Looks again at what windows there are.", || Msg::Refresh)
-        .with("show-clicks", "true|false", "Shows clicks in recordings, or not.", |a| Ok(Msg::ShowClicks(a.flag(0)?)))
-        .with("microphone", "true|false", "Records the microphone too, or not.", |a| Ok(Msg::Microphone(a.flag(0)?)))
-        .with("computer-sound", "true|false", "Records the computer's sound too, or not.", |a| Ok(Msg::OutputSound(a.flag(0)?)))
+        .effect(Effect::Read)
+        .with("show-clicks", "on: bool", "Shows clicks in recordings, or not.", |a| Ok(Msg::ShowClicks(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("microphone", "on: bool", "Records the microphone too, or not.", |a| Ok(Msg::Microphone(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("computer-sound", "on: bool", "Records the computer's sound too, or not.", |a| Ok(Msg::OutputSound(a.flag(0)?)))
+        .effect(Effect::Change)
         .add("save-replay", "Saves the last few minutes the background recording holds.", || Msg::SaveReplay)
-        .with("gif", "true|false", "Saves recordings as GIFs instead of movies, or not.", |a| Ok(Msg::Gif(a.flag(0)?)))
-        .with("launch-at-startup", "true|false", "Starts NeoCap at login, or not.", |a| Ok(Msg::Autostart(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("gif", "on: bool", "Saves recordings as GIFs instead of movies, or not.", |a| Ok(Msg::Gif(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("launch-at-startup", "on: bool", "Starts NeoCap at login, or not.", |a| Ok(Msg::Autostart(a.flag(0)?)))
+        .effect(Effect::Change)
         .add("show", "Shows the window.", || Msg::Tray(TrayAction::Show))
+        .effect(Effect::Change)
         .add("hide", "Puts the window away.", || Msg::Hide)
+        .effect(Effect::Change)
         .add("open", "Opens what was just saved: a screenshot in Photos, a recording in Videos.", || Msg::Open)
+        .effect(Effect::Change)
         .add("reveal", "Shows what was just saved in its folder.", || Msg::Reveal)
+        .effect(Effect::Change)
         .add("done", "Goes back from what was saved, or what went wrong, to choosing what to record.", || Msg::Reset)
+        .effect(Effect::Change)
         .add("ask-permission", "Asks the system for leave to record the screen.", || Msg::AskPermission)
+        .effect(Effect::Change)
         .add("quit", "Finishes any recording and quits.", || Msg::Quit)
+        .effect(Effect::Change)
         .add("updates.restart", "Starts NeoCap again on the version installed: at once, or once a recording is saved.", || Msg::RestartForUpdate)
-        .event("recording-started", "mode, path", "A recording began: of the screen, a window or an area, to be saved at path.")
-        .event("recording-saved", "path, seconds, bytes", "A recording was stopped and saved.")
-        .event("replay-saved", "path, seconds, bytes", "The last minutes of the background recording were saved.")
-        .event("screenshot-saved", "path, bytes, copied", "A screenshot was saved; copied says whether it is on the clipboard too.")
-        .event("failed", "error", "A recording or screenshot could not be made, or stopped early.")
+        .effect(Effect::Change)
+        .event("recording-started", "mode: screen|window|area, path: file", "A recording began: of the screen, a window or an area, to be saved at path.")
+        .event("recording-saved", FILM_FIELDS, "A recording was stopped and saved.")
+        .event("replay-saved", FILM_FIELDS, "The last minutes of the background recording were saved.")
+        .event("screenshot-saved", SHOT_FIELDS, "A screenshot was saved; copied says whether it is on the clipboard too.")
+        .event("failed", "error: text", "A recording or screenshot could not be made, or stopped early.")
 }
+
+/// What is said of a screenshot saved, and what `recorder.screenshot` answers.
+const SHOT_FIELDS: &str = "path: image, bytes: integer, copied: bool";
+const SHOT: &str = "{path: image, bytes: integer, copied: bool}";
+/// What is said of a recording saved, and what `recorder.stop` answers: its
+/// length in seconds.
+const FILM_FIELDS: &str = "path: file, seconds: number, bytes: integer";
+const FILM: &str = "{path: file, seconds: number, bytes: integer}";
 
 /// The Recorder's own settings: `launch-at-startup` in `apps/neo-recorder.toml`.
 mod settings {
@@ -656,6 +722,7 @@ impl Recorder {
             quit: false,
             inline: false,
             said: RefCell::new(vec![]),
+            asked: RefCell::new(vec![]),
         }
     }
 
@@ -1120,9 +1187,30 @@ impl Recorder {
         }
     }
 
-    /// Says that `name` happened, once the message being handled is done.
+    /// Says that `name` happened, once the message being handled is done,
+    /// answering the queries that waited for it.
     fn say(&self, name: &'static str, fields: Value) {
+        self.asked.borrow_mut().retain(|(wanted, reply)| {
+            if wanted.said() == name {
+                reply.send(fields.clone());
+            } else if name == "failed" {
+                reply.fail(fields["error"].as_str().unwrap_or("it went wrong"));
+            } else {
+                return true;
+            }
+            false
+        });
         self.said.borrow_mut().push((name, fields));
+    }
+
+    /// Whether what a query waits for is still under way; it is told why
+    /// not otherwise.
+    fn under_way(&self, wanted: Wanted) -> Result<(), &'static str> {
+        match (wanted, &self.phase) {
+            (Wanted::Screenshot, Phase::Shooting(_)) | (Wanted::Recording, Phase::Recording | Phase::Saving) => Ok(()),
+            (Wanted::Screenshot, _) => Err("no screenshot is being taken"),
+            (Wanted::Recording, _) => Err("nothing is being recorded"),
+        }
     }
 
     fn update(&mut self, m: Msg) {
@@ -1130,6 +1218,13 @@ impl Recorder {
         // a failure, but is not one of the recorder's own to tell hooks of.
         let polled = matches!(m, Msg::CommandFailed(_));
         let failed = matches!(self.phase, Phase::Failed(_));
+        let m = match m {
+            Msg::Asked(wanted, reply) => {
+                self.asked.borrow_mut().push((wanted, reply));
+                wanted.msg()
+            }
+            m => m,
+        };
         self.apply(m);
         self.settle();
         // While a recording is made or saved, restarting NeoCap would lose
@@ -1138,6 +1233,12 @@ impl Recorder {
         if let (Phase::Failed(e), false, false) = (&self.phase, failed, polled) {
             self.say("failed", json!({ "error": e }));
         }
+        let asked = std::mem::take(&mut *self.asked.borrow_mut());
+        let (waiting, done): (Vec<_>, Vec<_>) = asked.into_iter().partition(|(wanted, _)| self.under_way(*wanted).is_ok());
+        for (wanted, reply) in done {
+            reply.fail(self.under_way(wanted).err().unwrap_or_default());
+        }
+        self.asked.borrow_mut().extend(waiting);
         // Keep the tray's icon and menu in step with what just happened.
         let state = self.tray_now();
         if state != self.tray_state {
@@ -2783,11 +2884,62 @@ mod tests {
     fn a_command_sets_the_mode_by_name() {
         let run = |mode: serde_json::Value| commands().resolve(&neo_desktop::control::Invocation { name: "recorder.mode".into(), args: vec![mode] });
         assert!(matches!(run(json!("window")), Ok(Msg::Mode(Mode::Window))));
-        assert!(matches!(run(json!("Area")), Ok(Msg::Mode(Mode::Area))));
+        assert!(matches!(run(json!("area")), Ok(Msg::Mode(Mode::Area))));
         assert!(run(json!("everything")).is_err(), "only the three modes");
         let mut h = running(recorder());
         send(&mut h, run(json!("window")).unwrap());
         assert_eq!(with(&h, |r| r.mode), Mode::Window);
+    }
+
+    #[test]
+    fn a_typed_command_refuses_a_bad_argument() {
+        use neo_desktop::control::{Effect, Invocation};
+        let all = commands();
+        let refused = |name: &str, arg: serde_json::Value| all.resolve(&Invocation { name: name.into(), args: vec![arg] }).err();
+        let why = refused("recorder.choose-window", json!("the big one")).expect("a window's number is a whole number");
+        assert!(why.contains("(n) should be a whole number"), "{why}");
+        let why = refused("recorder.gif", json!("sometimes")).expect("on or off");
+        assert!(why.contains("should be true or false"), "{why}");
+        for info in all.commands() {
+            assert!(info.params.is_some() && info.effect.is_some(), "{} has types and says what it does", info.name);
+        }
+        assert_eq!(all.info("recorder.screenshot").and_then(|i| i.effect), Some(Effect::Change));
+    }
+
+    /// Runs a query as `neo run` does: the message to send, and its answer to wait for.
+    fn ask(h: &H, name: &str) -> (Msg, neo_desktop::control::Answer) {
+        let (m, answer) = h.app().handle().shared.control.with(|c| c.commands().resolve_asking(&neo_desktop::control::Invocation::new(name))).unwrap();
+        (m, answer.expect("a query"))
+    }
+
+    #[test]
+    fn a_screenshot_asked_for_by_name_answers_with_where_it_was_saved() {
+        let mut h = running(recorder());
+        let (m, answer) = ask(&h, "recorder.screenshot");
+        send(&mut h, m);
+        assert!(matches!(phase(&h), Phase::Shooting(_)));
+        send(&mut h, Msg::Finished(Ok(Saved { path: "/tmp/Neo Screenshot.png".into(), bytes: 10, length: Duration::ZERO })));
+        assert_eq!(answer.wait().unwrap(), json!({ "path": "/tmp/Neo Screenshot.png", "bytes": 10, "copied": false }));
+        // One that can't be taken says why.
+        send(&mut h, Msg::Reset);
+        send(&mut h, Msg::Mode(Mode::Window));
+        let (m, answer) = ask(&h, "recorder.screenshot");
+        send(&mut h, m);
+        assert!(answer.wait().unwrap_err().contains("Choose a window"));
+    }
+
+    #[test]
+    fn a_recording_stopped_by_name_answers_with_where_it_was_saved() {
+        let mut h = running(recorder());
+        let (m, answer) = ask(&h, "recorder.stop");
+        send(&mut h, m);
+        assert_eq!(answer.wait().unwrap_err(), "nothing is being recorded");
+        // Asked while it is being saved, it answers once it is.
+        change(&h, |r| r.phase = Phase::Saving);
+        let (m, answer) = ask(&h, "recorder.stop");
+        send(&mut h, m);
+        send(&mut h, Msg::Finished(Ok(Saved { path: "/tmp/film.mp4".into(), bytes: 99, length: Duration::from_secs(3) })));
+        assert_eq!(answer.wait().unwrap(), json!({ "path": "/tmp/film.mp4", "seconds": 3.0, "bytes": 99 }));
     }
 
     #[test]
