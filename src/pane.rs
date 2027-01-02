@@ -401,7 +401,7 @@ impl Recorder {
             label = label.push(text(note).role(TextRole::Caption).tone(Tone::Muted).width(Length::Fill));
         }
         let mut line = row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label);
-        if audio::CHOOSE {
+        if audio::chosen_here(side) {
             line = line.push(self.device_field(side));
         }
         line.push(toggle_of(on && !gif, turned)).into()

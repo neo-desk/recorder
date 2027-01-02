@@ -834,7 +834,7 @@ impl Recorder {
 
     /// What is said under the switch for showing mouse clicks.
     fn clicks_note(&self) -> &'static str {
-        if self.choices.output_sound && !capture::clicks_with_sound() { "Needs macOS 15 or newer while computer sound is recorded." } else { "" }
+        if capture::recorded_by_us(self.choices.output_sound, self.choices.microphone, self.choices.input.is_some()) && !capture::clicks_with_sound() { "Needs macOS 15 or newer while computer sound or a chosen microphone is recorded." } else { "" }
     }
 
     fn busy(&self) -> bool {
@@ -1816,9 +1816,10 @@ impl Recorder {
             let note = if self.choices.gif { "GIFs have no sound." } else { "Sound from the default input." };
             options = options.push(option("Record microphone", note.into(), self.choices.microphone && !self.choices.gif, Msg::Microphone));
         }
-        if !audio::CHOOSE {
+        if !audio::CHOOSE_OUTPUT {
             let (on, turned, refused) = self.sound_offered(self.choices.output_sound && !self.choices.gif, Msg::OutputSound);
-            let note = refused.unwrap_or(if self.choices.gif { "GIFs have no sound." } else { "What the computer is playing." });
+            // macOS hands over everything it plays, whichever device plays it.
+            let note = refused.unwrap_or(if self.choices.gif { "GIFs have no sound." } else { "Everything the computer plays, on any output." });
             let label = column().spacing(1.0).width(Length::Fill).push(text("Record computer sound")).push(text(note).role(TextRole::Caption).tone(Tone::Muted));
             options = options.push(row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(pane::toggle_of(on, turned)));
         } else {
@@ -1900,8 +1901,7 @@ impl Recorder {
             items.push(MenuItem::disabled(format!("{name} (not connected)")).icon(icons::CHECK));
         }
         if devices.is_empty() {
-            let why = if audio::CHOOSE { "No devices found (this needs pactl)" } else { "Not available here" };
-            items.push(MenuItem::disabled(why));
+            items.push(MenuItem::disabled(audio::NONE_FOUND));
         }
         Some(popup_menu(Point::new(field.x, field.bottom() + 4.0), items, Msg::CloseDevices).into())
     }
@@ -2585,6 +2585,17 @@ fn main() {
             std::process::exit(2);
         }
     }
+    // `--list-devices` says what sound devices there are to choose from, a
+    // line to each: its side, its name to choose it by (`audio-input` and
+    // `audio-output` in the settings) and what people call it, with tabs between.
+    if args.iter().any(|a| a == "--list-devices") {
+        for (side, devices) in [("input", &app.inputs), ("output", &app.outputs)] {
+            for d in devices.iter() {
+                println!("{side}\t{}\t{}", d.name, d.description);
+            }
+        }
+        return;
+    }
     // `--list-windows` says what windows there are to choose from, a line
     // to each: its number, its process, its app and its title, with tabs between.
     if args.iter().any(|a| a == "--list-windows") {
@@ -2720,10 +2731,20 @@ fn snapshots(dir: &std::path::Path) {
 }
 
 
+/// Where the pane's two device fields are, for its pictures with their menus open.
+const DEVICE_FIELDS: (Rect, Rect) = (Rect { x: 160.0, y: 169.0, w: 180.0, h: 40.0 }, Rect { x: 160.0, y: 221.0, w: 180.0, h: 40.0 });
+
 /// The pane, over a full screen, with the recordings of the folder given in it.
 fn pane_snapshots(dir: &std::path::Path, recordings: Option<PathBuf>) {
     let screen = Size::new(1920.0, 1080.0);
-    let shots = [("pane", neo_desktop::SchemePref::Dark), ("pane-window", neo_desktop::SchemePref::Light), ("pane-settings", neo_desktop::SchemePref::Dark), ("pane-player", neo_desktop::SchemePref::Dark)];
+    let shots = [
+        ("pane", neo_desktop::SchemePref::Dark),
+        ("pane-window", neo_desktop::SchemePref::Light),
+        ("pane-settings", neo_desktop::SchemePref::Dark),
+        ("pane-player", neo_desktop::SchemePref::Dark),
+        ("pane-input-menu", neo_desktop::SchemePref::Dark),
+        ("pane-output-menu", neo_desktop::SchemePref::Light),
+    ];
     for (name, scheme) in shots {
         let mut desktop = Desktop::load();
         desktop.appearance.scheme = scheme;
@@ -2759,6 +2780,18 @@ fn pane_snapshots(dir: &std::path::Path, recordings: Option<PathBuf>) {
                 std::thread::sleep(Duration::from_millis(25));
                 h.app_mut().send(Msg::PlayerTick);
             }
+        }
+        // The devices there are on this computer, as the menu beside each sound switch lists them.
+        let menu = match name {
+            "pane-input-menu" => Some((Side::Input, DEVICE_FIELDS.0)),
+            "pane-output-menu" if audio::CHOOSE_OUTPUT => Some((Side::Output, DEVICE_FIELDS.1)),
+            _ => None,
+        };
+        if let Some((side, field)) = menu {
+            let _ = h.render(1.0);
+            h.app_mut().send(Msg::Devices(side, field));
+        } else if name.ends_with("-menu") {
+            continue;
         }
         let path = dir.join(format!("recorder-{name}.png"));
         h.save_png(&path, 1.0).expect("write png");
