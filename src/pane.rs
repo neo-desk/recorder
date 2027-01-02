@@ -397,7 +397,9 @@ impl Recorder {
     fn sound_switch(&self, title: &str, (on, turned, refused): Offered, side: Side) -> Element<Msg> {
         let gif = self.choices.gif;
         let mut label = column().spacing(1.0).width(Length::Fill).push(text(title));
-        if let Some(note) = refused.or(gif.then_some("GIFs have no sound.")) {
+        // Where the system hands over all it plays, say so, since there is no device to choose.
+        let whole = (side == Side::Output && !audio::CHOOSE_OUTPUT).then_some("Everything the computer plays, on any output.");
+        if let Some(note) = refused.or(gif.then_some("GIFs have no sound.")).or(whole) {
             label = label.push(text(note).role(TextRole::Caption).tone(Tone::Muted).width(Length::Fill));
         }
         let mut line = row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label);
