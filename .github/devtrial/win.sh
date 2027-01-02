@@ -26,6 +26,8 @@ rec() { # name, settings line, flag, expect
   else echo "NO RECORDING $1"; fi
 }
 [ -n "$OUT" ] && rec output-chosen "audio-output = \"$OUT\"" --sound "the tone, from the output chosen by name"
+OUT2=$(awk -F'\t' '$1=="output"{n++; if (n==2) {print $2; exit}}' $O/devices.txt)
+[ -n "$OUT2" ] && rec output-other "audio-output = \"$OUT2\"" --sound "silence: nothing plays on the other output"
 rec output-gone 'audio-output = "Not there"' --sound "the tone: falls back to the default output"
 [ -n "$IN" ] && rec mic-chosen "audio-input = \"$IN\"" --mic "a track from the input chosen by name"
 kill $P 2>/dev/null
