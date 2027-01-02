@@ -1,0 +1,66 @@
+name: Device trial
+on:
+  push:
+    branches: [claude/audio-devices-trial]
+permissions:
+  contents: write
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix: { on: [macos-15, macos-26] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: The Objective-C alone
+        run: clang -fsyntax-only -fobjc-arc -mmacosx-version-min=11.0 -Wall -Wno-deprecated-declarations src/mac_record.m
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: 'devtrial-${{ matrix.on }}' }
+      - name: Tools and two sound cards
+        run: (brew install ffmpeg switchaudio-osx; brew install --cask blackhole-2ch blackhole-16ch; sudo killall coreaudiod) >/tmp/brew.txt 2>&1 || tail -5 /tmp/brew.txt
+      - run: cargo build --release --locked
+      - run: mkdir -p shots; bash .github/devtrial/mac.sh 2>&1 | tee /tmp/drive.txt
+        timeout-minutes: 10
+      - name: Tests
+        if: always()
+        run: mkdir -p shots; cargo test --locked 2>&1 | tail -40 | tee shots/tests.txt; exit ${PIPESTATUS[0]}
+      - if: always()
+        run: |
+          mkdir -p shots; cp /tmp/drive.txt shots/ || true
+          rm -rf /tmp/pub; mkdir /tmp/pub; cp -r shots /tmp/pub/; cd /tmp/pub
+          git init -q -b shots; git config user.name trial; git config user.email trial@users.noreply.github.com
+          git add -A; git commit -qm "What the trial made"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" shots:claude/audio-devices-shots-${{ matrix.on }}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: devtrial-windows }
+      - name: A sound card
+        continue-on-error: true
+        uses: LABSN/sound-ci-helpers@v1
+      - shell: bash
+        run: ffmpeg -version | head -1 || choco install -y --no-progress ffmpeg | tail -3
+      - shell: bash
+        run: cargo build --release --locked
+      - shell: bash
+        run: mkdir -p shots; bash .github/devtrial/win.sh 2>&1 | tee "$RUNNER_TEMP/drive.txt"
+        timeout-minutes: 10
+      - name: Tests
+        if: always()
+        shell: bash
+        run: mkdir -p shots; cargo test --locked -- --test-threads=4 2>&1 | tail -40 | tee shots/tests.txt; exit ${PIPESTATUS[0]}
+      - if: always()
+        shell: bash
+        run: |
+          mkdir -p shots; cp "$RUNNER_TEMP/drive.txt" shots/ || true
+          rm -rf /tmp/pub; mkdir /tmp/pub; cp -r shots /tmp/pub/; cd /tmp/pub
+          git init -q -b shots; git config user.name trial; git config user.email trial@users.noreply.github.com
+          git add -A; git commit -qm "What the trial made"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" shots:claude/audio-devices-shots-windows
