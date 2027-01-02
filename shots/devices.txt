@@ -1,0 +1,3 @@
+input	CABLE Output (VB-Audio Virtual Cable)	CABLE Output (VB-Audio Virtual Cable)
+output	CABLE In 16 Ch (VB-Audio Virtual Cable)	CABLE In 16 Ch (VB-Audio Virtual Cable)
+output	Speakers (VB-Audio Virtual Cable)	Speakers (VB-Audio Virtual Cable)

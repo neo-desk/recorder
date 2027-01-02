@@ -1,0 +1,70 @@
+
+Status  Name     DisplayName  
+------  ----     -----------  
+Running Audiosrv Windows Audio
+
+
+
+Name                   Status
+----                   ------
+VB-Audio Virtual Cable OK    
+
+
+--- devices
+input	CABLE Output (VB-Audio Virtual Cable)	CABLE Output (VB-Audio Virtual Cable)
+output	CABLE In 16 Ch (VB-Audio Virtual Cable)	CABLE In 16 Ch (VB-Audio Virtual Cable)
+output	Speakers (VB-Audio Virtual Cable)	Speakers (VB-Audio Virtual Cable)
+output=[CABLE In 16 Ch (VB-Audio Virtual Cable)] input=[CABLE Output (VB-Audio Virtual Cable)]
+--- output-chosen (the tone, from the output chosen by name)
+stream|codec_type=video|duration=4.566667
+stream|codec_type=audio|channels=2|duration=3.498667
+[Parsed_astats_0 @ 00000219485d20c0] Peak level dB: -17.445679
+[Parsed_astats_0 @ 00000219485d20c0] RMS level dB: -21.078035
+--- output-other (silence: nothing plays on the other output)
+stream|codec_type=video|duration=4.566667
+stream|codec_type=audio|channels=2|duration=3.498667
+[Parsed_astats_0 @ 0000021bda178f80] Peak level dB: -17.679110
+[Parsed_astats_0 @ 0000021bda178f80] RMS level dB: -21.116183
+--- output-gone (the tone: falls back to the default output)
+stream|codec_type=video|duration=4.566667
+stream|codec_type=audio|channels=2|duration=3.498667
+[Parsed_astats_0 @ 00000295c81b6fc0] Peak level dB: -17.414687
+[Parsed_astats_0 @ 00000295c81b6fc0] RMS level dB: -21.117229
+--- mic-chosen (a track from the input chosen by name)
+stream|codec_type=video|duration=4.566667
+stream|codec_type=audio|channels=2|duration=3.498667
+[Parsed_astats_0 @ 000001605d60ff00] Peak level dB: -17.861184
+[Parsed_astats_0 @ 000001605d60ff00] RMS level dB: -21.114767
+--- other-quiet (silence: nothing plays at all)
+stream|codec_type=video|duration=4.566667
+stream|codec_type=audio|channels=2|duration=3.328000
+[Parsed_astats_0 @ 000002d3c0ef5ac0] Peak level dB: -inf
+[Parsed_astats_0 @ 000002d3c0ef5ac0] RMS level dB: -inf
+--- default-quiet (silence: nothing plays at all)
+stream|codec_type=video|duration=4.566667
+stream|codec_type=audio|channels=2|duration=3.328000
+[Parsed_astats_0 @ 0000013c2c5b2a00] Peak level dB: -inf
+[Parsed_astats_0 @ 0000013c2c5b2a00] RMS level dB: -inf
+--- pictures
+wrote D:\a\recorder\recorder\shots\snap\recorder-screen.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-window.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-area.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-done.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-pane.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-pane-window.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-pane-settings.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-pane-player.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-pane-input-menu.png
+wrote D:\a\recorder\recorder\shots\snap\recorder-pane-output-menu.png
+TRIAL feed Computer chosen=Some("CABLE In 16 Ch (VB-Audio Virtual Cable)") opened=Ok("CABLE In 16 Ch (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("Speakers (VB-Audio Virtual Cable)") opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=None opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Microphone chosen=Some("CABLE Output (VB-Audio Virtual Cable)") opened=Ok("CABLE Output (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("Speakers (VB-Audio Virtual Cable)") opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=None opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("CABLE In 16 Ch (VB-Audio Virtual Cable)") opened=Ok("CABLE In 16 Ch (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("Speakers (VB-Audio Virtual Cable)") opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=None opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Microphone chosen=Some("CABLE Output (VB-Audio Virtual Cable)") opened=Ok("CABLE Output (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("Speakers (VB-Audio Virtual Cable)") opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=None opened=Ok("Speakers (VB-Audio Virtual Cable)")

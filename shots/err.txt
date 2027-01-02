@@ -1,0 +1,6 @@
+TRIAL feed Computer chosen=Some("CABLE In 16 Ch (VB-Audio Virtual Cable)") opened=Ok("CABLE In 16 Ch (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("Speakers (VB-Audio Virtual Cable)") opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=None opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Microphone chosen=Some("CABLE Output (VB-Audio Virtual Cable)") opened=Ok("CABLE Output (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=Some("Speakers (VB-Audio Virtual Cable)") opened=Ok("Speakers (VB-Audio Virtual Cable)")
+TRIAL feed Computer chosen=None opened=Ok("Speakers (VB-Audio Virtual Cable)")
