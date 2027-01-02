@@ -8,6 +8,7 @@ use neo::frp::{self, Time};
 use neo::{Key, KeyEvent, Point, Proxy, Rect, Size, WindowState};
 use neo_desktop::capture_keys::{self, Action, Combo};
 
+use crate::audio;
 use crate::capture::{self, Options};
 use crate::pane::{self, Page, Slide, Watching};
 use crate::tray::TrayAction;
@@ -299,7 +300,7 @@ impl Recorder {
             n if n > 0 && self.displays.iter().any(|d| d.0 == n as u32 - 1) => vec![n as u32 - 1],
             _ => vec![],
         };
-        let options = Options { microphone: asked.microphone, input: self.choices.input.clone(), output_sound: asked.output_sound, output: self.choices.output.clone(), scale: self.scale, ..Default::default() };
+        let options = Options { microphone: asked.microphone, input: audio::resolve(self.choices.input.as_deref(), &self.inputs).map(str::to_string), output_sound: asked.output_sound, output: audio::resolve(self.choices.output.as_deref(), &self.outputs).map(str::to_string), scale: self.scale, ..Default::default() };
         let here = self.here();
         let start = move || capture::Replay::start(asked.minutes, &which, here, &options);
         // Behind the window: finding the encoder and seeing the recorder

@@ -8,16 +8,16 @@
 //! unique IDs; what the Mac plays comes from ScreenCaptureKit, which takes
 //! all of it, whichever device it plays on, so there is no output to choose.
 
-/// Whether the input, the microphone, can be chosen here.
-pub const CHOOSE: bool = true;
 
 /// Whether the output whose sound is recorded can be chosen here.
 pub const CHOOSE_OUTPUT: bool = cfg!(not(target_os = "macos"));
 
-/// Whether devices on `side` can be chosen here.
+/// Whether devices on `side` can be chosen here. On macOS a microphone
+/// other than the default is recorded by NeoCap itself, which needs
+/// version 13, as the computer's sound does.
 pub fn chosen_here(side: Side) -> bool {
     match side {
-        Side::Input => CHOOSE,
+        Side::Input => output_refused().is_none(),
         Side::Output => CHOOSE_OUTPUT,
     }
 }
