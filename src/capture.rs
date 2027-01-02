@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use neo::Rect;
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_imports))]
 use crate::audio::{self, Side};
 
 /// A window that can be recorded.
@@ -1149,7 +1148,7 @@ pub const MICROPHONE: bool = true;
 /// computer's sound nor any microphone but the default one. Given whether
 /// the computer's sound is wanted, the microphone is, and one is chosen.
 pub fn recorded_by_us(output_sound: bool, microphone: bool, input_chosen: bool) -> bool {
-    cfg!(target_os = "macos") && (output_sound || (microphone && input_chosen))
+    cfg!(target_os = "macos") && (output_sound || (microphone && input_chosen && audio::chosen_here(Side::Input)))
 }
 
 /// Whether mouse clicks can be shown in a recording NeoCap makes itself

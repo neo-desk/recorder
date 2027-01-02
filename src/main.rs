@@ -834,7 +834,7 @@ impl Recorder {
 
     /// What is said under the switch for showing mouse clicks.
     fn clicks_note(&self) -> &'static str {
-        if capture::recorded_by_us(self.choices.output_sound, self.choices.microphone, self.choices.input.is_some()) && !capture::clicks_with_sound() { "Needs macOS 15 or newer while computer sound or a chosen microphone is recorded." } else { "" }
+        if capture::recorded_by_us(self.choices.output_sound, self.choices.microphone, audio::resolve(self.choices.input.as_deref(), &self.inputs).is_some()) && !capture::clicks_with_sound() { "Needs macOS 15 or newer while computer sound or a chosen microphone is recorded." } else { "" }
     }
 
     fn busy(&self) -> bool {
@@ -1809,7 +1809,7 @@ impl Recorder {
             row().spacing(12.0).align(Align::Center).width(Length::Fill).push(label).push(self.device_field(side)).push(toggle(on, f)).into()
         };
         let mut options = column().spacing(10.0).width(Length::Fill);
-        if capture::MICROPHONE && audio::CHOOSE {
+        if capture::MICROPHONE && audio::chosen_here(Side::Input) {
             let note = if self.choices.gif { "GIFs have no sound." } else { "Sound from the input chosen." };
             options = options.push(sound("Record microphone", note.into(), self.choices.microphone && !self.choices.gif, Msg::Microphone, Side::Input));
         } else if capture::MICROPHONE {
