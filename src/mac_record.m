@@ -262,6 +262,8 @@ void neo_sound_close(void *handle) {
     BOOL closed;
     // Why it is not heard, if the user was asked first and it came to nothing.
     NSString *wrong;
+    // The one chosen, by its unique ID; nil for the system's default.
+    NSString *chosen;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)piece fromConnection:(AVCaptureConnection *)connection {
@@ -284,7 +286,11 @@ void neo_sound_close(void *handle) {
     if (closed) {
         return nil;
     }
-    AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+    // The one chosen while it is there, else the default, as on Linux and Windows.
+    AVCaptureDevice *device = chosen != nil ? [AVCaptureDevice deviceWithUniqueID:chosen] : nil;
+    if (device == nil || ![device hasMediaType:AVMediaTypeAudio]) {
+        device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+    }
     if (device == nil) {
         return @"There is no microphone.";
     }
@@ -306,9 +312,10 @@ void neo_sound_close(void *handle) {
 
 static NSString *const NOT_ALLOWED = @"NeoCap may not use the microphone. Allow it under System Settings › Privacy & Security › Microphone, or turn Record microphone off.";
 
-// Begins taking the default microphone. If the user has not yet said whether
+// Begins taking the microphone whose unique ID is `device`, or the default
+// one if that is NULL or not there. If the user has not yet said whether
 // NeoCap may, they are asked, and it is heard from when they say yes.
-void *neo_microphone_open(neo_heard_fn heard, void *context, char *err, int errlen) {
+void *neo_microphone_open(neo_heard_fn heard, void *context, const char *device, char *err, int errlen) {
     @autoreleasepool {
         AVAuthorizationStatus may = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
         if (may == AVAuthorizationStatusDenied || may == AVAuthorizationStatusRestricted) {
@@ -318,6 +325,7 @@ void *neo_microphone_open(neo_heard_fn heard, void *context, char *err, int errl
         NeoMicrophone *microphone = [NeoMicrophone new];
         microphone->heard = heard;
         microphone->context = context;
+        microphone->chosen = device != NULL ? [NSString stringWithUTF8String:device] : nil;
         microphone->queue = dispatch_queue_create("org.neo.recorder.microphone", DISPATCH_QUEUE_SERIAL);
         microphone->starting = dispatch_queue_create("org.neo.recorder.microphone.start", DISPATCH_QUEUE_SERIAL);
         if (may == AVAuthorizationStatusAuthorized) {
@@ -352,6 +360,30 @@ int neo_microphone_wrong(void *handle, char *err, int errlen) {
         set_error(err, errlen, wrong);
     }
     return wrong != nil;
+}
+
+typedef void (*neo_found_fn)(void *context, const char *id, const char *name);
+
+// Calls `found` with the unique ID and name of each microphone and other
+// input there is, before returning. Asks nothing of the user: listing them
+// needs no permission, only hearing them does.
+void neo_microphones(neo_found_fn found, void *context) {
+    @autoreleasepool {
+        NSArray<AVCaptureDevice *> *devices;
+        if (@available(macOS 14.0, *)) {
+            devices = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:@[ AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal ] mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified].devices;
+        } else if (@available(macOS 10.15, *)) {
+            devices = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:@[ AVCaptureDeviceTypeBuiltInMicrophone, AVCaptureDeviceTypeExternalUnknown ] mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified].devices;
+        } else {
+            devices = [AVCaptureDevice devicesWithMediaType:AVMediaTypeAudio];
+        }
+        for (AVCaptureDevice *device in devices) {
+            const char *id = device.uniqueID.UTF8String, *name = (device.localizedName ?: device.uniqueID).UTF8String;
+            if (id != NULL && name != NULL) {
+                found(context, id, name);
+            }
+        }
+    }
 }
 
 // Once this has returned `heard` is not called again.

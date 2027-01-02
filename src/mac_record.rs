@@ -4,7 +4,8 @@
 //! take what the computer is playing. With that wanted, NeoCap takes the
 //! picture and the sound itself, from ScreenCaptureKit, which has the sound
 //! from macOS 13 on, under the same permission as the picture. The
-//! microphone is mixed in, and all of it written to one movie. The part
+//! microphone is mixed in, and all of it written to one movie. So is any
+//! microphone but the default one, which is all `screencapture` can take. The part
 //! that speaks to the system is in `mac_record.m`.
 
 use std::ffi::{CString, c_char, c_int, c_void};
@@ -19,6 +20,7 @@ use crate::mix::{CHANNELS, Mixer, RATE};
 use crate::sound::Source;
 
 type HeardFn = extern "C" fn(context: *mut c_void, at: f64, samples: *const f32, frames: c_int);
+type FoundFn = extern "C" fn(context: *mut c_void, id: *const c_char, name: *const c_char);
 
 #[repr(C)]
 struct Subject {
@@ -38,7 +40,8 @@ unsafe extern "C" {
     fn neo_sound_open(heard: HeardFn, context: *mut c_void, patience: f64, err: *mut c_char, errlen: c_int) -> *mut c_void;
     fn neo_sound_ended(sound: *mut c_void) -> c_int;
     fn neo_sound_close(sound: *mut c_void);
-    fn neo_microphone_open(heard: HeardFn, context: *mut c_void, err: *mut c_char, errlen: c_int) -> *mut c_void;
+    fn neo_microphone_open(heard: HeardFn, context: *mut c_void, device: *const c_char, err: *mut c_char, errlen: c_int) -> *mut c_void;
+    fn neo_microphones(found: FoundFn, context: *mut c_void);
     fn neo_microphone_wrong(microphone: *mut c_void, err: *mut c_char, errlen: c_int) -> c_int;
     fn neo_microphone_close(microphone: *mut c_void);
     fn neo_movie_open(what: *const Subject, path: *const c_char, patience: f64, err: *mut c_char, errlen: c_int) -> *mut c_void;
@@ -59,6 +62,22 @@ pub fn macos() -> u32 {
 pub fn now() -> f64 {
     // SAFETY: as in `macos`.
     unsafe { neo_now() }
+}
+
+/// The microphones and other inputs there are, by AVFoundation's unique
+/// ID for each, which stays the same from one time to the next.
+pub fn microphones() -> Vec<crate::audio::Device> {
+    extern "C" fn found(context: *mut c_void, id: *const c_char, name: *const c_char) {
+        // SAFETY: `context` is the list below, for the length of the call;
+        // the strings are the system's, whole, for as long as this runs.
+        let (list, id, name) = unsafe { (&mut *context.cast::<Vec<crate::audio::Device>>(), std::ffi::CStr::from_ptr(id), std::ffi::CStr::from_ptr(name)) };
+        let name_of = |s: &std::ffi::CStr| s.to_string_lossy().into_owned();
+        list.push(crate::audio::Device { name: name_of(id), description: name_of(name) });
+    }
+    let mut list: Vec<crate::audio::Device> = vec![];
+    // SAFETY: `found` is called only during the call, with `list`.
+    unsafe { neo_microphones(found, (&raw mut list).cast()) };
+    list
 }
 
 /// Calls `f` with somewhere to say what went wrong, and returns that if it
@@ -100,14 +119,19 @@ struct Listening {
 unsafe impl Send for Listening {}
 
 impl Listening {
-    fn open(source: Source, to: Sender<Piece>, patience: f64) -> Result<Self, String> {
+    /// Begins listening to `source`; the microphone is `input`, by its
+    /// unique ID, or the default one.
+    fn open(source: Source, input: Option<&str>, to: Sender<Piece>, patience: f64) -> Result<Self, String> {
         let ear = Box::new(Ear { source, to });
         let context = (&raw const *ear).cast_mut().cast::<c_void>();
-        // SAFETY: `ear` is kept until after the source is closed.
+        let device = input.and_then(|id| CString::new(id).ok());
+        let device = device.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+        // SAFETY: `ear` is kept until after the source is closed; `device`
+        // lives through the call, or is null.
         let handle = opened(|err, len| unsafe {
             match source {
                 Source::Computer => neo_sound_open(heard, context, patience, err, len),
-                Source::Microphone => neo_microphone_open(heard, context, err, len),
+                Source::Microphone => neo_microphone_open(heard, context, device, err, len),
             }
         })
         .map_err(|e| match source {
@@ -146,6 +170,8 @@ impl Drop for Listening {
 /// The sounds wanted, together in one that keeps time with the clock.
 pub struct Sounds {
     listening: Vec<Listening>,
+    /// The microphone chosen, by its unique ID, for listening again.
+    input: Option<String>,
     to: Sender<Piece>,
     from: Receiver<Piece>,
     mixer: Mixer,
@@ -162,10 +188,11 @@ impl Sounds {
     /// the user takes to answer if the system asks them first, so call it
     /// off the main thread.
     /// The system is given `patience`, in seconds, to begin.
-    pub fn open(sources: &[Source], patience: f64) -> Result<Self, String> {
+    /// The microphone is `input`, by its unique ID, or the default one.
+    pub fn open(sources: &[Source], input: Option<&str>, patience: f64) -> Result<Self, String> {
         let (to, from) = channel();
-        let listening = sources.iter().map(|s| Listening::open(*s, to.clone(), patience)).collect::<Result<_, _>>()?;
-        Ok(Self { listening, to, from, mixer: Mixer::default(), tried: Instant::now() })
+        let listening = sources.iter().map(|s| Listening::open(*s, input, to.clone(), patience)).collect::<Result<_, _>>()?;
+        Ok(Self { listening, input: input.map(str::to_owned), to, from, mixer: Mixer::default(), tried: Instant::now() })
     }
 
     /// Says from when on it is wanted: from when the picture began.
@@ -189,7 +216,7 @@ impl Sounds {
             self.tried = Instant::now();
             for i in 0..self.listening.len() {
                 if self.listening[i].ended()
-                    && let Ok(again) = Listening::open(self.listening[i].ear.source, self.to.clone(), 1.0)
+                    && let Ok(again) = Listening::open(self.listening[i].ear.source, self.input.as_deref(), self.to.clone(), 1.0)
                 {
                     self.listening[i] = again;
                 }
@@ -283,8 +310,9 @@ impl Recording {
         let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| "the path has a zero byte in it".to_string())?;
         let shared = Arc::new(Shared { stage: Mutex::new(Stage::Starting), changed: Condvar::new(), until: Mutex::new(None) });
         let ours = shared.clone();
+        let input = options.input.clone();
         std::thread::spawn(move || {
-            let result = record(&what, &path, &sources, &ours);
+            let result = record(&what, &path, &sources, input.as_deref(), &ours);
             ours.set(Stage::Over(result));
         });
         match shared.wait_for(Duration::from_secs(3), |s| match s {
@@ -327,9 +355,9 @@ const PATIENCE: f64 = 30.0;
 const FIRST_PICTURE: Duration = Duration::from_secs(10);
 
 /// The whole of a recording, from beginning to end.
-fn record(what: &Subject, path: &CString, sources: &[Source], shared: &Shared) -> Result<(), String> {
+fn record(what: &Subject, path: &CString, sources: &[Source], input: Option<&str>, shared: &Shared) -> Result<(), String> {
     // Listening first: nothing is missing from the first picture on.
-    let mut sounds = Sounds::open(sources, PATIENCE)?;
+    let mut sounds = Sounds::open(sources, input, PATIENCE)?;
     // SAFETY: `what` and `path` live through the call.
     let movie = opened(|err, len| unsafe { neo_movie_open(what, path.as_ptr(), PATIENCE, err, len) }).map_err(|e| format!("The screen could not be recorded: {e}. {}", crate::capture::permission_hint()))?;
     shared.set(Stage::Going);

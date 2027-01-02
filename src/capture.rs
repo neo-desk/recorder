@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use neo::Rect;
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_imports))]
 use crate::audio::{self, Side};
 
 /// A window that can be recorded.
@@ -59,12 +58,13 @@ pub struct Options {
     /// Record sound from a microphone.
     pub microphone: bool,
     /// The microphone, by its name in the sound system; `None` is the
-    /// system's default. Only where [`audio::CHOOSE`] says.
+    /// system's default.
     pub input: Option<String>,
     /// Record the sound an output is playing, such as the computer's own
-    /// sound through its speakers. Only where [`audio::OUTPUT`] says.
+    /// sound through its speakers.
     pub output_sound: bool,
     /// That output, by its name in the sound system; `None` is the default.
+    /// Only where [`audio::CHOOSE_OUTPUT`] says: macOS takes all it plays.
     pub output: Option<String>,
     /// Physical pixels per logical pixel, for recorders that work in physical pixels.
     pub scale: f32,
@@ -235,7 +235,8 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
         for source in [Source::Computer, Source::Microphone] {
             let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
             // One that cannot be had is done without; the recording is made all the same.
-            if wanted && let Ok(feed) = Feed::open(source) {
+            let device = if source == Source::Computer { options.output.as_deref() } else { options.input.as_deref() };
+            if wanted && let Ok(feed) = Feed::open(source, device) {
                 cmd.args(queued()).args(feed.input());
                 feeds.push(feed);
                 sounds.push(source);
@@ -265,7 +266,7 @@ fn add_sound(cmd: &mut Command, options: &Options) -> (Vec<crate::sound::Source>
         for source in [Source::Computer, Source::Microphone] {
             let wanted = if source == Source::Computer { options.output_sound } else { options.microphone };
             // One that cannot be had is done without; the recording is made all the same.
-            if wanted && let Ok(feed) = Feed::open(source, since) {
+            if wanted && let Ok(feed) = Feed::open(source, options.input.as_deref(), since) {
                 cmd.args(queued()).args(feed.input());
                 feeds.push(feed);
                 sounds.push(source);
@@ -284,7 +285,8 @@ fn command(target: &Target, options: &Options, path: &Path) -> Result<Started, S
         cmd.arg("-k");
     }
     if options.microphone {
-        // -g records the default audio input.
+        // -g records the default audio input; a chosen one is recorded by
+        // NeoCap itself (see `recorded_by_us`).
         cmd.arg("-g");
     }
     let rect = |r: &Rect| format!("-R{},{},{},{}", r.x.round(), r.y.round(), r.w.round(), r.h.round());
@@ -1141,8 +1143,16 @@ pub fn read_png(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
 /// Whether this platform's recorder can record the microphone.
 pub const MICROPHONE: bool = true;
 
-/// Whether mouse clicks can be shown in a recording that has the computer's
-/// sound: macOS draws them for NeoCap from version 15 on.
+/// Whether NeoCap makes the recording itself rather than hand it to the
+/// system's recorder: on macOS, where `screencapture` can take neither the
+/// computer's sound nor any microphone but the default one. Given whether
+/// the computer's sound is wanted, the microphone is, and one is chosen.
+pub fn recorded_by_us(output_sound: bool, microphone: bool, input_chosen: bool) -> bool {
+    cfg!(target_os = "macos") && (output_sound || (microphone && input_chosen && audio::chosen_here(Side::Input)))
+}
+
+/// Whether mouse clicks can be shown in a recording NeoCap makes itself
+/// (see [`recorded_by_us`]): macOS draws them for it from version 15 on.
 pub fn clicks_with_sound() -> bool {
     #[cfg(target_os = "macos")]
     return crate::mac_record::macos() >= 15;
@@ -1191,7 +1201,7 @@ fn wait(mut child: Child) {
 /// Begins one part of a recording at `path`.
 fn begin(target: &Target, options: &Options, path: &Path) -> Result<(Running, Vec<crate::sound::Feed>), String> {
     #[cfg(target_os = "macos")]
-    if options.output_sound {
+    if recorded_by_us(options.output_sound, options.microphone, options.input.is_some()) {
         return Ok((Running::Here(crate::mac_record::Recording::start(target, options, path)?), vec![]));
     }
     let (mut child, sound) = command(target, options, path)?;

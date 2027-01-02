@@ -3,11 +3,27 @@
 //!
 //! On Linux they are listed with `pactl`, which talks to PulseAudio or to
 //! PipeWire's PulseAudio server alike, and the recorders reach them by the
-//! same names. Elsewhere the recorders take only the system's default
-//! input, so there is nothing to choose.
+//! same names. On Windows they are the sound system's own (WASAPI), by
+//! their names there. On macOS the inputs are AVFoundation's, by their
+//! unique IDs; what the Mac plays comes from ScreenCaptureKit, which takes
+//! all of it, whichever device it plays on, so there is no output to choose.
 
-/// Whether this platform can list devices and record from the one chosen.
-pub const CHOOSE: bool = cfg!(all(unix, not(target_os = "macos")));
+
+/// Whether the output whose sound is recorded can be chosen here.
+pub const CHOOSE_OUTPUT: bool = cfg!(not(target_os = "macos"));
+
+/// Whether devices on `side` can be chosen here. On macOS a microphone
+/// other than the default is recorded by NeoCap itself, which needs
+/// version 13, as the computer's sound does.
+pub fn chosen_here(side: Side) -> bool {
+    match side {
+        Side::Input => output_refused().is_none(),
+        Side::Output => CHOOSE_OUTPUT,
+    }
+}
+
+/// What the device menu says when there are none to choose from.
+pub const NONE_FOUND: &str = if cfg!(all(unix, not(target_os = "macos"))) { "No devices found (this needs pactl)" } else { "No devices found" };
 
 /// Why what the computer is playing cannot be recorded here, where it
 /// cannot: macOS hands it over only from version 13 on. Said beside the
@@ -45,9 +61,20 @@ pub struct Device {
 /// The devices on one side, in the sound system's order. Empty where they
 /// cannot be listed.
 pub fn devices(side: Side) -> Vec<Device> {
-    if !CHOOSE {
+    if !chosen_here(side) {
         return vec![];
     }
+    #[cfg(windows)]
+    return crate::sound::devices(side);
+    #[cfg(target_os = "macos")]
+    return crate::mac_record::microphones();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pulse_devices(side)
+}
+
+/// The devices PulseAudio (or PipeWire answering as it) has on one side.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn pulse_devices(side: Side) -> Vec<Device> {
     let what = match side {
         Side::Input => "sources",
         Side::Output => "sinks",
@@ -63,6 +90,7 @@ pub fn devices(side: Side) -> Vec<Device> {
 /// headed `Source #N` or `Sink #N` with tab-indented `Name:` and
 /// `Description:` lines. The sources include a "monitor" of each output,
 /// which is the output's sound and is offered on the output side instead.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub fn parse(text: &str, side: Side) -> Vec<Device> {
     let head = match side {
         Side::Input => "Source #",

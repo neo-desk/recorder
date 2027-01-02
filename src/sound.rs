@@ -99,14 +99,15 @@ pub fn track_names(sounds: &[Source]) -> Vec<String> {
 impl Feed {
     /// Begins taking a sound, of which ffmpeg is given all from `since` on,
     /// a time by [`crate::mac_record::now`], however long it is in asking,
-    /// and told when each piece was heard.
-    pub fn open(source: Source, since: f64) -> Result<Self, String> {
+    /// and told when each piece was heard. The microphone is `input`, by
+    /// its unique ID, or the default one.
+    pub fn open(source: Source, input: Option<&str>, since: f64) -> Result<Self, String> {
         use std::io::Write;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
 
         let wrong = |e: std::io::Error| format!("{} could not be recorded: {e}", source.name());
-        let mut sounds = crate::mac_record::Sounds::open(&[source], 5.0)?;
+        let mut sounds = crate::mac_record::Sounds::open(&[source], input, 5.0)?;
         sounds.begin(since);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(wrong)?;
         let port = listener.local_addr().map_err(wrong)?.port();
@@ -143,10 +144,42 @@ impl Feed {
     }
 }
 
+/// The devices on one side, by their names in the sound system (WASAPI),
+/// which are what is saved and looked for again.
+#[cfg(windows)]
+pub fn devices(side: crate::audio::Side) -> Vec<crate::audio::Device> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let found = match side {
+        crate::audio::Side::Input => host.input_devices(),
+        crate::audio::Side::Output => host.output_devices(),
+    };
+    let names: Vec<String> = found.map(|ds| ds.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+    unique(names).into_iter().map(|name| crate::audio::Device { description: name.clone(), name }).collect()
+}
+
+/// Each name once, in the order they come: two alike could not be told
+/// apart by name, and the first is the one [`find`] would take.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unique(names: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    names.into_iter().filter(|n| !n.is_empty() && seen.insert(n.clone())).collect()
+}
+
+/// Which of `names` is the device chosen, if it is there: `None` for the
+/// system's default, or where it is gone.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find(chosen: Option<&str>, names: impl IntoIterator<Item = String>) -> Option<usize> {
+    let chosen = chosen?;
+    names.into_iter().position(|n| n == chosen)
+}
+
 #[cfg(windows)]
 impl Feed {
-    /// Begins taking a sound. Nothing is sent until ffmpeg asks for it.
-    pub fn open(source: Source) -> Result<Self, String> {
+    /// Begins taking a sound, from `device`, by its name, or the system's
+    /// default where that is `None` or gone. Nothing is sent until ffmpeg
+    /// asks for it.
+    pub fn open(source: Source, device: Option<&str>) -> Result<Self, String> {
         use cpal::traits::{DeviceTrait, HostTrait};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
@@ -157,12 +190,25 @@ impl Feed {
             Source::Microphone => format!("The microphone could not be recorded: {e}"),
         };
         // How it comes, which ffmpeg has to be told before any of it does.
-        let device = move |host: &cpal::Host| match source {
-            Source::Computer => host.default_output_device(),
-            Source::Microphone => host.default_input_device(),
+        let chosen = device.map(str::to_owned);
+        let device = move |host: &cpal::Host| {
+            let all = match source {
+                Source::Computer => host.output_devices(),
+                Source::Microphone => host.input_devices(),
+            };
+            let all: Vec<cpal::Device> = all.map(|ds| ds.collect()).unwrap_or_default();
+            match find(chosen.as_deref(), all.iter().map(|d| d.name().unwrap_or_default())) {
+                Some(i) => all.into_iter().nth(i),
+                None => match source {
+                    Source::Computer => host.default_output_device(),
+                    Source::Microphone => host.default_input_device(),
+                },
+            }
         };
         let host = cpal::default_host();
         let found = device(&host).ok_or_else(|| wrong(&"there is no such device"))?;
+        // Found again on the thread that listens, where the sound system's objects have to be made.
+        let again = device.clone();
         let config = match source {
             Source::Computer => found.default_output_config(),
             Source::Microphone => found.default_input_config(),
@@ -195,7 +241,7 @@ impl Feed {
             };
             let _ = socket.set_nonblocking(false);
             let _ = socket.set_nodelay(true);
-            let Some(device) = device(&cpal::default_host()) else { return };
+            let Some(device) = again(&cpal::default_host()) else { return };
             let heard: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
             let (into, also) = (heard.clone(), heard.clone());
             // An input made on what plays sound is that sound as it goes out.
@@ -256,5 +302,19 @@ mod tests {
         assert_eq!(feed.input()[..], ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:4321"]);
         feed.timed = true;
         assert_eq!(feed.input()[..], ["-isync", "0", "-f", "matroska", "-i", "tcp://127.0.0.1:4321"], "placed by when it was heard");
+    }
+
+    #[test]
+    fn a_device_chosen_is_found_by_name_and_the_default_stands_in_for_one_gone() {
+        let names = || ["Speakers (Realtek)".to_owned(), "Headphones (USB)".to_owned()];
+        assert_eq!(find(Some("Headphones (USB)"), names()), Some(1));
+        assert_eq!(find(Some("Unplugged"), names()), None, "gone: the default");
+        assert_eq!(find(None, names()), None, "none chosen: the default");
+    }
+
+    #[test]
+    fn devices_with_the_same_name_are_listed_once() {
+        let names = ["Mic".to_owned(), "".to_owned(), "Line in".to_owned(), "Mic".to_owned()];
+        assert_eq!(unique(names.to_vec()), ["Mic", "Line in"]);
     }
 }
