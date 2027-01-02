@@ -1,0 +1,54 @@
+15.8.3
+Apple Virtual Sound Device
+BlackHole 16ch
+BlackHole 2ch
+Null Audio Device
+Apple Virtual Sound Device
+BlackHole 16ch
+BlackHole 2ch
+Null Audio Device
+output audio device set to "BlackHole 2ch"
+input audio device set to "BlackHole 16ch"
+default input: BlackHole 16ch, output: BlackHole 2ch
+/tmp/NeoCap.app: replacing existing signature
+--- devices
+input	NullAudioDevice_UID	Null Audio Device
+input	BlackHole2ch_UID	BlackHole 2ch
+input	AVIODevice 2	Apple Virtual Sound Device
+input	BlackHole16ch_UID	BlackHole 16ch
+2ch=BlackHole2ch_UID 16ch=BlackHole16ch_UID
+--- chosen-2ch (the tone, loud)
+stream|codec_type=video|duration=4.033333
+stream|codec_type=audio|channels=2|duration=4.033000
+[Parsed_astats_0 @ 0x6000020882c0] Peak level dB: -17.942003
+[Parsed_astats_0 @ 0x6000020882c0] RMS level dB: -21.073668
+--- chosen-16ch (silence)
+stream|codec_type=video|duration=4.083333
+stream|codec_type=audio|channels=2|duration=4.083312
+[Parsed_astats_0 @ 0x600001434b00] Peak level dB: -inf
+[Parsed_astats_0 @ 0x600001434b00] RMS level dB: -inf
+--- default (silence: the default input is 16ch, by screencapture)
+stream|codec_type=video|duration=2.683333
+stream|codec_type=audio|channels=8|duration=2.683333
+[Parsed_astats_0 @ 0x600000e44370] Peak level dB: -inf
+[Parsed_astats_0 @ 0x600000e44370] RMS level dB: -inf
+--- gone (silence: falls back to the default)
+stream|codec_type=video|duration=2.116667
+stream|codec_type=audio|channels=8|duration=2.116667
+[Parsed_astats_0 @ 0x600003d08dc0] Peak level dB: -inf
+[Parsed_astats_0 @ 0x600003d08dc0] RMS level dB: -inf
+--- pictures
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-screen.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-window.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-area.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-done.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-pane.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-pane-window.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-pane-settings.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-pane-player.png
+wrote /Users/runner/work/recorder/recorder/shots/snap/recorder-pane-input-menu.png
+.github/devtrial/mac.sh: line 42:  3279 Terminated: 15          afplay /tmp/tone.wav
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver

@@ -1,0 +1,4 @@
+input	NullAudioDevice_UID	Null Audio Device
+input	BlackHole2ch_UID	BlackHole 2ch
+input	AVIODevice 2	Apple Virtual Sound Device
+input	BlackHole16ch_UID	BlackHole 16ch
