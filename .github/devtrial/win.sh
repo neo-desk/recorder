@@ -30,7 +30,9 @@ OUT2=$(awk -F'\t' '$1=="output"{n++; if (n==2) {print $2; exit}}' $O/devices.txt
 [ -n "$OUT2" ] && rec output-other "audio-output = \"$OUT2\"" --sound "silence: nothing plays on the other output"
 rec output-gone 'audio-output = "Not there"' --sound "the tone: falls back to the default output"
 [ -n "$IN" ] && rec mic-chosen "audio-input = \"$IN\"" --mic "a track from the input chosen by name"
-kill $P 2>/dev/null
+kill $P 2>/dev/null; powershell -Command "Get-Process powershell | Where-Object { \$_.Id -ne \$PID } | Stop-Process -Force" 2>/dev/null; sleep 1
+[ -n "$OUT2" ] && rec other-quiet "audio-output = \"$OUT2\"" --sound "silence: nothing plays at all"
+rec default-quiet "" --sound "silence: nothing plays at all"
 
 say pictures; $N --snapshot "$(cygpath -w $O/snap)" 2>&1 | grep wrote
-tail -20 $O/err.txt 2>/dev/null; exit 0
+grep TRIAL $O/err.txt; tail -20 $O/err.txt 2>/dev/null; exit 0

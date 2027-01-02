@@ -191,6 +191,7 @@ impl Feed {
         };
         // How it comes, which ffmpeg has to be told before any of it does.
         let chosen = device.map(str::to_owned);
+        let device_name_for_trial = chosen.clone();
         let device = move |host: &cpal::Host| {
             let all = match source {
                 Source::Computer => host.output_devices(),
@@ -207,6 +208,7 @@ impl Feed {
         };
         let host = cpal::default_host();
         let found = device(&host).ok_or_else(|| wrong(&"there is no such device"))?;
+        eprintln!("TRIAL feed {source:?} chosen={:?} opened={:?}", device_name_for_trial, cpal::traits::DeviceTrait::name(&found));
         // Found again on the thread that listens, where the sound system's objects have to be made.
         let again = device.clone();
         let config = match source {
